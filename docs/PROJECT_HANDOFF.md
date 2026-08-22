@@ -1,7 +1,7 @@
 # CompatBridge 项目交接文档
 
-最后更新：2026-08-22  
-当前公开版本：`v0.3.5-preview`  
+最后更新：2026-08-22<br>
+当前公开版本：`v0.3.5-preview`<br>
 GitHub：<https://github.com/BaiQue3rL/CompatBridge>
 
 ## 1. 项目定位
