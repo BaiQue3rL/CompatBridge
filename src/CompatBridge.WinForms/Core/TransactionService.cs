@@ -14,6 +14,7 @@ namespace CompatBridge.Core
         private readonly SiteListService _siteLists;
         private readonly RegistryPolicyService _policies;
         private readonly VersionSequenceService _versions;
+        private readonly DiagnosticLog _diagnostics;
 
         public TransactionService()
             : this(AppInfo.DefaultDataRoot)
@@ -21,16 +22,37 @@ namespace CompatBridge.Core
         }
 
         public TransactionService(string dataRoot)
+            : this(dataRoot, new RegistryPolicyService(), DiagnosticLog.Current)
+        {
+        }
+
+        internal TransactionService(string dataRoot, RegistryPolicyService policies, DiagnosticLog diagnostics)
         {
             _paths = new RuntimePaths(dataRoot);
             _siteLists = new SiteListService();
-            _policies = new RegistryPolicyService();
+            _policies = policies;
+            _diagnostics = diagnostics;
             _versions = new VersionSequenceService(_paths, _siteLists);
         }
 
         public RuntimePaths Paths
         {
             get { return _paths; }
+        }
+
+        internal RegistryPolicyService Policies { get { return _policies; } }
+        public DiagnosticLog Diagnostics { get { return _diagnostics; } }
+
+        public void RecordDiagnostics(string reason)
+        {
+            if (_diagnostics == null) { return; }
+            try { _diagnostics.CaptureSnapshot(this, reason); }
+            catch (Exception error) { _diagnostics.Error("Snapshot", error); }
+        }
+
+        public void RecordError(string operation, Exception error)
+        {
+            if (_diagnostics != null) { _diagnostics.Error(operation, error); }
         }
 
         public EnvironmentStatus GetEnvironmentStatus()
@@ -55,13 +77,17 @@ namespace CompatBridge.Core
         public List<PreviewItem> PreviewAdd(
             IEnumerable<string> input,
             string compatMode,
-            bool allowRedirect)
+            bool allowRedirect,
+            bool followCurrentMode = false,
+            bool matchWholeSite = false)
         {
             return InputNormalizer.PreviewAdd(
                 input,
                 GetSites(),
                 compatMode,
-                allowRedirect);
+                allowRedirect,
+                followCurrentMode,
+                matchWholeSite);
         }
 
         public List<PreviewItem> PreviewRemove(IEnumerable<string> input)
@@ -72,7 +98,9 @@ namespace CompatBridge.Core
         public OperationResult AddSites(
             IEnumerable<string> input,
             string compatMode,
-            bool allowRedirect)
+            bool allowRedirect,
+            bool followCurrentMode = false,
+            bool matchWholeSite = false)
         {
             using (FileStream operationLock = EnterOperationLock())
             {
@@ -81,7 +109,9 @@ namespace CompatBridge.Core
                     input,
                     existing,
                     compatMode,
-                    allowRedirect);
+                    allowRedirect,
+                    followCurrentMode,
+                    matchWholeSite);
                 ThrowForInvalid(preview);
                 List<PreviewItem> conflicts = preview.Where(
                     delegate(PreviewItem item)
@@ -92,11 +122,11 @@ namespace CompatBridge.Core
                 if (conflicts.Count > 0)
                 {
                     throw new InvalidOperationException(
-                        "现有站点使用不同的兼容设置，程序不会静默覆盖：" +
+                        "兼容设置冲突，未添加：" +
                         string.Join(
                             "；",
                             conflicts.Select(
-                                delegate(PreviewItem item) { return item.Url; }).ToArray()));
+                                delegate(PreviewItem item) { return item.Error ?? item.Url; }).ToArray()));
                 }
 
                 List<ManagedSite> additions = preview.Where(
@@ -110,9 +140,11 @@ namespace CompatBridge.Core
                         {
                             Url = item.Url,
                             CompatMode = compatMode,
-                            AllowRedirect = allowRedirect
+                            AllowRedirect = allowRedirect,
+                            FollowCurrentMode = followCurrentMode
                         };
                     }).ToList();
+                bool addingIeDomain = matchWholeSite && !followCurrentMode;
                 if (additions.Count == 0)
                 {
                     AppState existingState = LoadState();
@@ -127,7 +159,8 @@ namespace CompatBridge.Core
                         return ExecuteMutation(
                             "Refresh",
                             existing,
-                            _versions.ReserveNext(existingState));
+                            _versions.ReserveNext(existingState),
+                            addingIeDomain: addingIeDomain);
                     }
                     return new OperationResult
                     {
@@ -139,9 +172,19 @@ namespace CompatBridge.Core
 
                 AppState state = LoadState();
                 int nextVersion = _versions.ReserveNext(state);
+                if (matchWholeSite)
+                {
+                    HashSet<string> replaced = new HashSet<string>(
+                        additions.Select(delegate(ManagedSite site) { return site.Url; }),
+                        StringComparer.OrdinalIgnoreCase);
+                    existing = existing.Where(delegate(ManagedSite site)
+                    {
+                        return !replaced.Contains(InputNormalizer.NormalizeForAdd(site.Url, true).Url);
+                    }).ToList();
+                }
                 List<ManagedSite> combined = new List<ManagedSite>(existing);
                 combined.AddRange(additions);
-                return ExecuteMutation("Add", combined, nextVersion);
+                return ExecuteMutation("Add", combined, nextVersion, addingIeDomain: addingIeDomain);
             }
         }
 
@@ -183,7 +226,7 @@ namespace CompatBridge.Core
                         Operation = "Remove",
                         Matched = new List<string>(),
                         NotFound = notFound,
-                        Message = "没有匹配到可删除的站点。"
+                        Message = "未找到要删除的网址。"
                     };
                 }
 
@@ -191,7 +234,7 @@ namespace CompatBridge.Core
                 if (state == null)
                 {
                     throw new InvalidOperationException(
-                        "缺少 CompatBridge 状态文件，拒绝修改无法证明归属的站点列表。");
+                        "缺少 CompatBridge 状态文件，无法确认站点列表归属。");
                 }
                 int nextVersion = _versions.ReserveNext(state);
                 List<ManagedSite> remaining = existing.Where(
@@ -200,8 +243,10 @@ namespace CompatBridge.Core
                         return !requested.Contains(site.Url);
                     }).ToList();
                 OperationResult result = remaining.Count == 0
-                    ? ExecuteLastRemoval(state, nextVersion)
-                    : ExecuteMutation("Remove", remaining, nextVersion);
+                    ? ExecuteDeactivation(state, nextVersion, "Remove")
+                    : ExecuteMutation("Remove", remaining, nextVersion,
+                        manageSiteRedirect: state.ManagesSiteRedirect &&
+                            remaining.Any(delegate(ManagedSite site) { return !site.FollowCurrentMode; }));
                 result.Matched = matched.Select(
                     delegate(ManagedSite site) { return site.Url; }).ToList();
                 result.NotFound = notFound;
@@ -209,22 +254,19 @@ namespace CompatBridge.Core
             }
         }
 
-        private OperationResult ExecuteLastRemoval(
+        private OperationResult ExecuteDeactivation(
             AppState state,
-            int version)
+            int version,
+            string operation)
         {
             _policies.AssertMutationPreflight(_paths, state, _siteLists);
-            string manifestPath = CreateBackup("Remove");
+            string manifestPath = CreateBackup(operation, state.ManagesInitialListDelay, state.ManagesSiteRedirect);
             string baselinePath =
                 AssertBackupPath(state.BaselineManifest);
             string publishedPath = _paths.GetPublishedXml(version);
             try
             {
-                state.PendingTransaction = manifestPath;
-                state.PendingSiteListValue = null;
-                state.Phase = "Applying";
-                state.UpdatedAtUtc = UtcNow();
-                JsonFileStore.WriteAtomic(_paths.State, state);
+                BeginApplying(state, manifestPath, null);
 
                 _siteLists.SaveAtomic(
                     _paths.Xml,
@@ -232,9 +274,10 @@ namespace CompatBridge.Core
                     new ManagedSite[0]);
                 JsonFileStore.CopyAtomic(_paths.Xml, publishedPath);
 
-                RestoreBackup(baselinePath);
+                RestoreBackup(baselinePath, releaseInitialListDelay: state.ManagesInitialListDelay,
+                    restoreSiteRedirect: state.ManagesSiteRedirect);
                 AppendLog(
-                    "Remove",
+                    operation,
                     "Success",
                     string.Format(
                         CultureInfo.InvariantCulture,
@@ -248,7 +291,7 @@ namespace CompatBridge.Core
                 {
                     RestoreBackup(manifestPath);
                     AppendLog(
-                        "Remove",
+                        operation,
                         "RolledBack",
                         "Error=" + operationError.Message +
                         "; Backup=" + manifestPath);
@@ -272,12 +315,12 @@ namespace CompatBridge.Core
             return new OperationResult
             {
                 Changed = true,
-                Operation = "Remove",
+                Operation = operation,
                 Version = version,
                 SiteCount = 0,
                 BackupManifest = manifestPath,
                 RequiresEdgeRestart = true,
-                Message = "已删除最后一个网址，并停用 CompatBridge IE 模式策略。"
+                Message = "已删除最后一个网址，并恢复接管前的站点列表和策略。"
             };
         }
 
@@ -306,11 +349,15 @@ namespace CompatBridge.Core
                     restoredSites = _siteLists.Load(backupXml).Sites;
                 }
 
-                OperationResult result = ExecuteMutation(
-                    "Undo",
-                    restoredSites,
-                    _versions.ReserveNext(state));
-                result.Message = "已恢复上次变更前的站点内容。";
+                int version = _versions.ReserveNext(state);
+                bool targetSiteRedirect = manifest.StateExists &&
+                    JsonFileStore.Read<AppState>(Path.Combine(
+                        Path.GetDirectoryName(target), "state.json")).ManagesSiteRedirect;
+                OperationResult result = restoredSites.Count == 0
+                    ? ExecuteDeactivation(state, version, "Undo")
+                    : ExecuteMutation("Undo", restoredSites, version,
+                        manageSiteRedirect: targetSiteRedirect);
+                result.Message = "已撤销上次变更。";
                 return result;
             }
         }
@@ -328,10 +375,13 @@ namespace CompatBridge.Core
                 }
                 _policies.AssertMutationPreflight(_paths, state, _siteLists);
                 string target = AssertBackupPath(state.BaselineManifest);
-                string safety = CreateBackup("RestoreBaselineSafety");
+                string safety = CreateBackup("RestoreBaselineSafety", state.ManagesInitialListDelay,
+                    state.ManagesSiteRedirect);
                 try
                 {
-                    RestoreBackup(target);
+                    BeginApplying(state, safety, null);
+                    RestoreBackup(target, releaseInitialListDelay: state.ManagesInitialListDelay,
+                        restoreSiteRedirect: state.ManagesSiteRedirect);
                 }
                 catch (Exception restoreError)
                 {
@@ -428,6 +478,20 @@ namespace CompatBridge.Core
                     Kind = (int)RegistryValueKind.String,
                     StringValue = expectedPolicy
                 };
+                RegistryValueSnapshot intendedRedirect = state.ManagesSiteRedirect
+                    ? RegistryPolicyService.KeepInPageNavigations : new RegistryValueSnapshot();
+                if (string.IsNullOrEmpty(state.PendingSiteListValue) &&
+                    (manifest.Operation == "Remove" ||
+                        manifest.Operation == "Undo" ||
+                        manifest.Operation == "RestoreBaselineSafety"))
+                {
+                    BackupManifest baseline = JsonFileStore.Read<BackupManifest>(
+                        AssertBackupPath(state.BaselineManifest));
+                    ValidateManifest(baseline);
+                    intendedLevel = baseline.Registry.InternetExplorerIntegrationLevel;
+                    intendedList = baseline.Registry.InternetExplorerIntegrationSiteList;
+                    intendedRedirect = baseline.Registry.SiteRedirect ?? new RegistryValueSnapshot();
+                }
                 bool levelExpected =
                     RegistryPolicyService.SnapshotEquals(
                         currentLevel,
@@ -445,13 +509,40 @@ namespace CompatBridge.Core
                 if (!levelExpected || !listExpected)
                 {
                     throw new InvalidOperationException(
-                        "中断后策略又被外部修改；为避免覆盖组织策略，拒绝自动恢复。");
+                        "中断后策略被外部修改，无法自动恢复。");
                 }
 
-                string safety = CreateBackup("InterruptedRecoverySafety");
+                if (manifest.Registry.SiteRedirect != null || state.ManagesSiteRedirect)
+                {
+                    RegistryValueSnapshot currentRedirect = _policies.GetSiteRedirect();
+                    if ((!RegistryPolicyService.SnapshotEquals(currentRedirect,
+                            manifest.Registry.SiteRedirect ?? new RegistryValueSnapshot()) &&
+                            !RegistryPolicyService.SnapshotEquals(currentRedirect, intendedRedirect)) ||
+                        _policies.GetSnapshot(RegistryHive.CurrentUser,
+                            RegistryPolicyService.EdgePolicySubKey, RegistryPolicyService.SiteRedirectName).Exists)
+                    {
+                        throw new InvalidOperationException("中断后登录跳转策略被外部修改，未覆盖。");
+                    }
+                }
+
+                string safety = CreateBackup(
+                    "InterruptedRecoverySafety", manifest.Registry.InitialListDelay != null,
+                    manifest.Registry.SiteRedirect != null || state.ManagesSiteRedirect);
                 try
                 {
                     RestoreBackup(pending);
+                    AppState restored = LoadState();
+                    if (restored != null && restored.Phase == "Active")
+                    {
+                        OperationResult republished = ExecuteMutation(
+                            "RecoverInterrupted",
+                            GetSites(),
+                            _versions.ReserveNext(restored),
+                            recovery: true);
+                        republished.Message = "已恢复中断前的规则并发布列表 v" +
+                            republished.Version + "。";
+                        return republished;
+                    }
                 }
                 catch (Exception restoreError)
                 {
@@ -493,11 +584,27 @@ namespace CompatBridge.Core
         private OperationResult ExecuteMutation(
             string operation,
             List<ManagedSite> sites,
-            int version)
+            int version,
+            bool recovery = false,
+            bool? manageSiteRedirect = null,
+            bool addingIeDomain = false)
         {
             AppState state = LoadState();
-            _policies.AssertMutationPreflight(_paths, state, _siteLists);
-            string manifestPath = CreateBackup(operation);
+            EnvironmentStatus environment =
+                _policies.AssertMutationPreflight(_paths, state, _siteLists);
+            bool acquireInitialListDelay =
+                !recovery && sites.Count > 0 && (state == null || !state.ManagesInitialListDelay) &&
+                _policies.CanEnableInitialListDelay(environment.EdgeVersion);
+            bool hadSiteRedirect = state != null && state.ManagesSiteRedirect;
+            bool acquireSiteRedirect = !hadSiteRedirect && (addingIeDomain || manageSiteRedirect == true) &&
+                _policies.CanEnableSiteRedirect(environment.EdgeVersion);
+            bool wantsSiteRedirect = manageSiteRedirect ?? (hadSiteRedirect || acquireSiteRedirect);
+            if (wantsSiteRedirect && !hadSiteRedirect && !acquireSiteRedirect)
+            {
+                throw new InvalidOperationException("无法恢复原登录跳转设置。请核对 Edge 版本和已有的跳转策略。");
+            }
+            string manifestPath = CreateBackup(operation, acquireInitialListDelay,
+                acquireSiteRedirect || hadSiteRedirect);
             string publishedPath = _paths.GetPublishedXml(version);
             string publishedPolicy =
                 RegistryPolicyService.GetSiteListPolicyValue(publishedPath);
@@ -520,25 +627,58 @@ namespace CompatBridge.Core
                 };
             }
 
+            bool initialListDelayWritten = false;
+            bool siteRedirectWriteAttempted = false;
             try
             {
-                state.PendingTransaction = manifestPath;
-                state.PendingSiteListValue = publishedPolicy;
-                state.Phase = "Applying";
-                state.UpdatedAtUtc = UtcNow();
-                JsonFileStore.WriteAtomic(_paths.State, state);
+                state.ManagesInitialListDelay |= acquireInitialListDelay;
+                state.ManagesSiteRedirect = wantsSiteRedirect;
+                BeginApplying(state, manifestPath, publishedPolicy);
 
                 _siteLists.SaveAtomic(_paths.Xml, version, sites);
                 JsonFileStore.CopyAtomic(_paths.Xml, publishedPath);
                 _policies.SetManagedPolicies(publishedPolicy);
+                if (acquireInitialListDelay)
+                {
+                    _policies.EnableInitialListDelay(environment.EdgeVersion);
+                    initialListDelayWritten = true;
+                }
+                if (wantsSiteRedirect != hadSiteRedirect)
+                {
+                    if (wantsSiteRedirect)
+                    {
+                        if (!_policies.CanEnableSiteRedirect(environment.EdgeVersion))
+                        {
+                            throw new InvalidOperationException("登录跳转策略已由其他来源配置。");
+                        }
+                    }
+                    else
+                    {
+                        _policies.VerifySiteRedirect();
+                    }
+                    siteRedirectWriteAttempted = true;
+                    _policies.Restore(RegistryPolicyService.SiteRedirectName, wantsSiteRedirect
+                        ? RegistryPolicyService.KeepInPageNavigations : new RegistryValueSnapshot());
+                }
                 _policies.VerifyManagedPolicies(publishedPolicy);
+                if (state.ManagesInitialListDelay)
+                {
+                    _policies.VerifyInitialListDelay();
+                }
+                if (state.ManagesSiteRedirect)
+                {
+                    _policies.VerifySiteRedirect();
+                }
 
                 state.Phase = "Active";
                 state.ToolVersion = AppInfo.Version;
                 state.ManagedSiteListValue = publishedPolicy;
                 state.CurrentVersion = version;
                 state.XmlSha256 = JsonFileStore.Sha256(_paths.Xml);
-                state.LastTransaction = manifestPath;
+                if (!recovery)
+                {
+                    state.LastTransaction = manifestPath;
+                }
                 state.PendingTransaction = null;
                 state.PendingSiteListValue = null;
                 state.UpdatedAtUtc = UtcNow();
@@ -557,7 +697,8 @@ namespace CompatBridge.Core
             {
                 try
                 {
-                    RestoreBackup(manifestPath);
+                    RestoreBackup(manifestPath, restoreInitialListDelay: initialListDelayWritten,
+                        restoreSiteRedirect: siteRedirectWriteAttempted);
                     AppendLog(
                         operation,
                         "RolledBack",
@@ -589,6 +730,15 @@ namespace CompatBridge.Core
                 BackupManifest = manifestPath,
                 RequiresEdgeRestart = true
             };
+        }
+
+        private void BeginApplying(AppState state, string manifestPath, string publishedPolicy)
+        {
+            state.PendingTransaction = manifestPath;
+            state.PendingSiteListValue = publishedPolicy;
+            state.Phase = "Applying";
+            state.UpdatedAtUtc = UtcNow();
+            JsonFileStore.WriteAtomic(_paths.State, state);
         }
 
         private FileStream EnterOperationLock()
@@ -636,7 +786,8 @@ namespace CompatBridge.Core
             }
         }
 
-        private string CreateBackup(string operation)
+        private string CreateBackup(string operation, bool backupInitialListDelay = false,
+            bool backupSiteRedirect = false)
         {
             EnsureDirectories();
             RegistryValueSnapshot level = _policies.GetSnapshot(
@@ -684,7 +835,9 @@ namespace CompatBridge.Core
                 Registry = new RegistryBackup
                 {
                     InternetExplorerIntegrationLevel = level,
-                    InternetExplorerIntegrationSiteList = list
+                    InternetExplorerIntegrationSiteList = list,
+                    InitialListDelay = backupInitialListDelay ? _policies.GetInitialListDelay() : null,
+                    SiteRedirect = backupSiteRedirect ? _policies.GetSiteRedirect() : null
                 }
             };
             string manifestPath = Path.Combine(directory, "manifest.json");
@@ -714,7 +867,11 @@ namespace CompatBridge.Core
             return fullManifest;
         }
 
-        private void RestoreBackup(string manifestPath)
+        private void RestoreBackup(
+            string manifestPath,
+            bool releaseInitialListDelay = false,
+            bool restoreInitialListDelay = true,
+            bool? restoreSiteRedirect = null)
         {
             string safePath = AssertBackupPath(manifestPath);
             BackupManifest manifest =
@@ -738,6 +895,15 @@ namespace CompatBridge.Core
                 File.Delete(_paths.Xml);
             }
 
+            RegistryValueSnapshot initialListDelay = manifest.Registry.InitialListDelay;
+            if (restoreInitialListDelay && (initialListDelay != null || releaseInitialListDelay))
+            {
+                _policies.RestoreInitialListDelay(initialListDelay ?? new RegistryValueSnapshot());
+            }
+            if (restoreSiteRedirect ?? (manifest.Registry.SiteRedirect != null))
+            {
+                _policies.RestoreSiteRedirect(manifest.Registry.SiteRedirect ?? new RegistryValueSnapshot());
+            }
             _policies.Restore(
                 RegistryPolicyService.IntegrationLevelName,
                 manifest.Registry.InternetExplorerIntegrationLevel);
@@ -792,6 +958,11 @@ namespace CompatBridge.Core
                 _paths.Log,
                 JsonFileStore.Serialize(record) + Environment.NewLine,
                 new UTF8Encoding(false));
+            if (_diagnostics != null)
+            {
+                _diagnostics.Write(operation, result, details);
+                RecordDiagnostics(operation + ":" + result);
+            }
         }
 
         private static void ThrowForInvalid(List<PreviewItem> preview)

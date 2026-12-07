@@ -48,7 +48,7 @@ function Read-CompatBridgeCliInput {
         }
         return @(Get-Content -LiteralPath $File -Encoding UTF8)
     }
-    throw '请使用 -InputText 或 -File 提供站点。'
+    throw '请用 -InputText 或 -File 提供网址。'
 }
 
 switch ($Command) {
@@ -62,7 +62,7 @@ switch ($Command) {
         $ready = @($preview | Where-Object Classification -eq 'Ready').Count
         $invalid = @($preview | Where-Object Classification -eq 'Invalid').Count
         $duplicates = $preview.Count - $ready - $invalid
-        Write-Host "可添加：$ready；非法：$invalid；重复/已存在：$duplicates"
+        Write-Host "可添加：$ready；格式错误：$invalid；重复/已存在：$duplicates"
     }
     'build' {
         if ([string]::IsNullOrWhiteSpace($OutputPath)) {
@@ -73,7 +73,7 @@ switch ($Command) {
         $invalid = @($preview | Where-Object Classification -eq 'Invalid')
         if ($invalid.Count -gt 0) {
             $invalid | Select-Object Raw, Error | Format-Table -AutoSize -Wrap
-            throw '存在非法输入，未生成 XML。请先修正或移除。'
+            throw '输入有误，未生成 XML。请修正或移除错误项。'
         }
         $sites = @(
             $preview |
@@ -129,14 +129,14 @@ switch ($Command) {
             @{ Name = 'Warnings'; Expression = { $_.Warnings -join '；' } },
             Error | Format-Table -AutoSize -Wrap
         if (-not $Apply) {
-            Write-Host '当前仅预览。确认无误后增加 -Apply 执行策略修改。'
+            Write-Host '仅预览；添加 -Apply 以修改策略。'
             break
         }
         $result = Add-CompatBridgeSites -InputObject $values -CompatMode $CompatMode `
             -AllowRedirect:$AllowRedirect -DataRoot $DataRoot -Confirm:$false
         $result | Format-List
         if ($result.RequiresEdgeRestart) {
-            Write-Host '策略已变更。请在确认工作已保存后手动重启 Edge。'
+            Write-Host '已应用。保存网页内容后重启 Edge。'
         }
     }
     'remove' {
@@ -157,38 +157,38 @@ switch ($Command) {
                 Error |
             Format-Table -AutoSize -Wrap
         if (-not $Apply) {
-            Write-Host '当前仅预览。确认无误后增加 -Apply 执行策略修改。'
+            Write-Host '仅预览；添加 -Apply 以修改策略。'
             break
         }
         $result = Remove-CompatBridgeSites -InputObject $values -DataRoot $DataRoot -Confirm:$false
         $result | Format-List
         if ($result.RequiresEdgeRestart) {
-            Write-Host '策略已变更。请在确认工作已保存后手动重启 Edge。'
+            Write-Host '已应用。保存网页内容后重启 Edge。'
         }
     }
     'undo' {
         if (-not $Apply) {
-            Write-Host '撤销会修改 XML 和注册表。增加 -Apply 后执行。'
+            Write-Host '撤销会修改站点列表和策略；添加 -Apply 执行。'
             break
         }
         Undo-CompatBridgeLastChange -DataRoot $DataRoot -Confirm:$false | Format-List
-        Write-Host '已撤销。请在确认工作已保存后手动重启 Edge。'
+        Write-Host '已撤销。保存网页内容后重启 Edge。'
     }
     'restore' {
         if (-not $Apply) {
-            Write-Host '恢复会还原 CompatBridge 运行前的 XML 和注册表值。增加 -Apply 后执行。'
+            Write-Host '恢复接管前的站点列表和策略；添加 -Apply 执行。'
             break
         }
         Restore-CompatBridgeBaseline -DataRoot $DataRoot -Confirm:$false | Format-List
-        Write-Host '已恢复初始状态。请在确认工作已保存后手动重启 Edge。'
+        Write-Host '已恢复初始状态。保存网页内容后重启 Edge。'
     }
     'recover' {
         if (-not $Apply) {
-            Write-Host '恢复中断事务会还原 XML 和注册表。增加 -Apply 后执行。'
+            Write-Host '恢复中断前的站点列表和策略；添加 -Apply 执行。'
             break
         }
         Repair-CompatBridgeInterruptedTransaction -DataRoot $DataRoot -Confirm:$false | Format-List
-        Write-Host '中断事务已恢复。请在确认工作已保存后手动重启 Edge。'
+        Write-Host '中断事务已恢复。保存网页内容后重启 Edge。'
     }
     default {
         @'
@@ -206,7 +206,7 @@ CompatBridge PowerShell 原型
   CompatBridge.ps1 restore -Apply
   CompatBridge.ps1 recover -Apply
 
-add/remove 不带 -Apply 时只预览；build 永远只生成 XML。
+add/remove 不带 -Apply 时仅预览；build 只生成 XML。
 '@ | Write-Host
     }
 }

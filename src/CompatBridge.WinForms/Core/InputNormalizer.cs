@@ -56,23 +56,23 @@ namespace CompatBridge.Core
             }
             if (value.IndexOf('*') >= 0)
             {
-                return Invalid(raw, "Enterprise Mode Site List 不接受通配符。");
+                return Invalid(raw, "网址不支持通配符。");
             }
             if (SchemeRegex.IsMatch(value) && !HttpSchemeRegex.IsMatch(value))
             {
-                return Invalid(raw, "仅接受 HTTP 或 HTTPS URL。");
+                return Invalid(raw, "仅支持 HTTP 或 HTTPS 网址。");
             }
 
             string candidate = SchemeRegex.IsMatch(value) ? value : "http://" + value;
             Uri uri;
             if (!Uri.TryCreate(candidate, UriKind.Absolute, out uri))
             {
-                return Invalid(raw, "无法解析为有效的域名、IP 或 URL。");
+                return Invalid(raw, "域名、IP 或网址格式无效。");
             }
             if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
             {
-                return Invalid(raw, "仅接受 HTTP 或 HTTPS URL。");
+                return Invalid(raw, "仅支持 HTTP 或 HTTPS 网址。");
             }
             if (!string.IsNullOrEmpty(uri.UserInfo))
             {
@@ -88,7 +88,7 @@ namespace CompatBridge.Core
             }
             if (authority.StartsWith("[", StringComparison.Ordinal))
             {
-                return Invalid(raw, "当前版本暂不接受 IPv6。");
+                return Invalid(raw, "暂不支持 IPv6。");
             }
 
             Match authorityMatch = AuthorityRegex.Match(authority);
@@ -126,16 +126,10 @@ namespace CompatBridge.Core
                 warnings.Add("已移除 URL 片段。");
             }
 
-            string escapedPath = uri.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
-            string normalizedPath = string.Empty;
-            if (!string.IsNullOrEmpty(escapedPath))
-            {
-                normalizedPath = "/" + escapedPath.TrimStart('/');
-                if (normalizedPath == "/")
-                {
-                    normalizedPath = string.Empty;
-                }
-            }
+            string escapedPath = uri.GetComponents(
+                UriComponents.Path | UriComponents.KeepDelimiter,
+                UriFormat.UriEscaped);
+            string normalizedPath = escapedPath == "/" ? string.Empty : escapedPath;
 
             string siteUrl = host;
             if (explicitPort.HasValue)
@@ -157,15 +151,38 @@ namespace CompatBridge.Core
             };
         }
 
+        public static NormalizedSite NormalizeForAdd(string input, bool matchWholeSite)
+        {
+            NormalizedSite site = Normalize(input);
+            if (site.IsValid && matchWholeSite && site.Path.Length > 0)
+            {
+                site.Url = site.Url.Substring(0, site.Url.Length - site.Path.Length);
+                site.Path = string.Empty;
+                site.Warnings.Add("按整站匹配，已忽略输入路径。");
+            }
+            return site;
+        }
+
+        internal static bool IsSameSite(ManagedSite existing, NormalizedSite site)
+        {
+            NormalizedSite current = Normalize(existing.Url);
+            return current.IsValid && site.IsValid &&
+                string.Equals(current.Host, site.Host, StringComparison.OrdinalIgnoreCase) &&
+                current.Port == site.Port;
+        }
+
         public static List<PreviewItem> PreviewAdd(
             IEnumerable<string> input,
             IEnumerable<ManagedSite> existingSites,
             string compatMode,
-            bool allowRedirect)
+            bool allowRedirect,
+            bool followCurrentMode = false,
+            bool matchWholeSite = false)
         {
+            List<ManagedSite> currentSites = existingSites.ToList();
             Dictionary<string, ManagedSite> existing =
                 new Dictionary<string, ManagedSite>(StringComparer.OrdinalIgnoreCase);
-            foreach (ManagedSite site in existingSites)
+            foreach (ManagedSite site in currentSites)
             {
                 existing[site.Url] = site;
             }
@@ -174,7 +191,7 @@ namespace CompatBridge.Core
             List<PreviewItem> result = new List<PreviewItem>();
             foreach (string value in SplitInput(input))
             {
-                NormalizedSite normalized = Normalize(value);
+                NormalizedSite normalized = NormalizeForAdd(value, matchWholeSite);
                 PreviewClassification classification = PreviewClassification.Invalid;
                 if (normalized.IsValid)
                 {
@@ -182,12 +199,42 @@ namespace CompatBridge.Core
                     {
                         classification = PreviewClassification.DuplicateInput;
                     }
+                    else if (matchWholeSite)
+                    {
+                        List<ManagedSite> covered = currentSites.Where(
+                            delegate(ManagedSite site) { return IsSameSite(site, normalized); }).ToList();
+                        ManagedSite conflict = covered.FirstOrDefault(delegate(ManagedSite site)
+                        {
+                            return site.CompatMode != compatMode || site.FollowCurrentMode != followCurrentMode;
+                        });
+                        if (conflict != null)
+                        {
+                            classification = PreviewClassification.ConflictSettings;
+                            normalized.Error = "已有不同兼容设置：" + conflict.Url + "。请先删除该规则，或选择仅匹配输入路径。";
+                        }
+                        else if (covered.Count == 1 &&
+                            string.Equals(covered[0].Url, normalized.Url, StringComparison.OrdinalIgnoreCase) &&
+                            covered[0].AllowRedirect == allowRedirect)
+                        {
+                            classification = PreviewClassification.AlreadyExists;
+                        }
+                        else
+                        {
+                            classification = PreviewClassification.Ready;
+                            if (covered.Count > 0)
+                            {
+                                normalized.Warnings.Add("将合并并更新此站点的已有规则。");
+                            }
+                        }
+                        seen.Add(normalized.Url);
+                    }
                     else if (existing.ContainsKey(normalized.Url))
                     {
                         ManagedSite current = existing[normalized.Url];
                         classification =
                             string.Equals(current.CompatMode, compatMode, StringComparison.Ordinal) &&
-                            current.AllowRedirect == allowRedirect
+                            current.AllowRedirect == allowRedirect &&
+                            current.FollowCurrentMode == followCurrentMode
                                 ? PreviewClassification.AlreadyExists
                                 : PreviewClassification.ConflictSettings;
                         seen.Add(normalized.Url);
@@ -266,7 +313,7 @@ namespace CompatBridge.Core
             {
                 if (address.AddressFamily == AddressFamily.InterNetworkV6)
                 {
-                    error = "当前版本暂不接受 IPv6。";
+                    error = "暂不支持 IPv6。";
                     return false;
                 }
                 if (address.AddressFamily != AddressFamily.InterNetwork)

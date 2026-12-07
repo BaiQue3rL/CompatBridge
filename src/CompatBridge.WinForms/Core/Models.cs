@@ -46,6 +46,9 @@ namespace CompatBridge.Core
 
         [DataMember(Order = 3)]
         public bool AllowRedirect { get; set; }
+
+        [DataMember(Order = 4, EmitDefaultValue = false)]
+        public bool FollowCurrentMode { get; set; }
     }
 
     internal sealed class PreviewItem
@@ -63,8 +66,8 @@ namespace CompatBridge.Core
                 switch (Classification)
                 {
                     case PreviewClassification.Ready: return "可添加";
-                    case PreviewClassification.Invalid: return "非法";
-                    case PreviewClassification.DuplicateInput: return "输入重复";
+                    case PreviewClassification.Invalid: return "格式错误";
+                    case PreviewClassification.DuplicateInput: return "重复";
                     case PreviewClassification.AlreadyExists: return "已存在";
                     case PreviewClassification.ConflictSettings: return "设置冲突";
                     case PreviewClassification.Matched: return "已匹配";
@@ -127,6 +130,12 @@ namespace CompatBridge.Core
 
         [DataMember(Order = 13, EmitDefaultValue = false)]
         public string PendingSiteListValue { get; set; }
+
+        [DataMember(Order = 14, EmitDefaultValue = false)]
+        public bool ManagesInitialListDelay { get; set; }
+
+        [DataMember(Order = 15, EmitDefaultValue = false)]
+        public bool ManagesSiteRedirect { get; set; }
     }
 
     [DataContract]
@@ -162,6 +171,12 @@ namespace CompatBridge.Core
 
         [DataMember(Order = 2)]
         public RegistryValueSnapshot InternetExplorerIntegrationSiteList { get; set; }
+
+        [DataMember(Order = 3, EmitDefaultValue = false)]
+        public RegistryValueSnapshot InitialListDelay { get; set; }
+
+        [DataMember(Order = 4, EmitDefaultValue = false)]
+        public RegistryValueSnapshot SiteRedirect { get; set; }
     }
 
     [DataContract]
@@ -220,6 +235,7 @@ namespace CompatBridge.Core
         public List<string> Conflicts { get; set; }
         public bool IsManaged { get; set; }
         public int ManagedVersion { get; set; }
+        public string PublishedSiteListValue { get; set; }
         public string StatePhase { get; set; }
     }
 

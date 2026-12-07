@@ -5,6 +5,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+$testRunRoot = Join-Path $repositoryRoot ('artifacts\test-runs\powershell-' + [guid]::NewGuid().ToString('N'))
 Import-Module (Join-Path $repositoryRoot 'src\CompatBridge.PowerShell\CompatBridge.psd1') -Force
 
 $script:Passed = 0
@@ -54,6 +55,11 @@ Test-Case '移除查询字符串和片段并告警' {
     $entry = ConvertTo-CompatBridgeSiteEntry 'https://example.com/app?q=1#top'
     Assert-Equal 'example.com/app' $entry.Url '不应写入查询或片段'
     Assert-Equal 2 $entry.Warnings.Count '应返回两个警告'
+}
+
+Test-Case '保留路径开头的多重斜杠' {
+    $entry = ConvertTo-CompatBridgeSiteEntry 'https://example.com//legacy/app?tenant=west'
+    Assert-Equal 'example.com//legacy/app' $entry.Url '应保留原路径'
 }
 
 Test-Case '接受 IPv4' {
@@ -128,7 +134,7 @@ Test-Case 'XML 正确转义属性' {
 }
 
 Test-Case '原子导出后可以重新导入' {
-    $testDirectory = Join-Path $repositoryRoot '.tmp\tests'
+    $testDirectory = Join-Path $testRunRoot 'tests'
     if (-not (Test-Path -LiteralPath $testDirectory)) {
         [void](New-Item -ItemType Directory -Path $testDirectory)
     }
@@ -145,16 +151,13 @@ Test-Case '原子导出后可以重新导入' {
 }
 
 Test-Case '只读环境检查返回结构化结果' {
-    $status = Get-CompatBridgeEnvironmentStatus -DataRoot (Join-Path $repositoryRoot '.tmp\runtime')
+    $status = Get-CompatBridgeEnvironmentStatus -DataRoot (Join-Path $testRunRoot 'runtime')
     Assert-True ($null -ne $status.Edge) '应返回 Edge 状态'
     Assert-True ($null -ne $status.Policy.HKLM.SiteList) '应返回 HKLM 策略快照'
 }
 
 Test-Case '策略变更 WhatIf 不创建运行目录' {
-    $whatIfRoot = Join-Path $repositoryRoot '.tmp\whatif-runtime'
-    if (Test-Path -LiteralPath $whatIfRoot) {
-        Remove-Item -LiteralPath $whatIfRoot -Recurse -Force
-    }
+    $whatIfRoot = Join-Path $testRunRoot 'whatif-runtime'
     Add-CompatBridgeSites -InputObject @('whatif.example.com') -DataRoot $whatIfRoot -WhatIf
     Assert-True (-not (Test-Path -LiteralPath $whatIfRoot)) 'WhatIf 不得创建文件或目录'
 }
@@ -167,7 +170,7 @@ Test-Case '空列表可以生成有效 v2 XML' {
 }
 
 Test-Case '内部原子复制会完整替换目标文件' {
-    $testDirectory = Join-Path $repositoryRoot '.tmp\atomic-copy'
+    $testDirectory = Join-Path $testRunRoot 'atomic-copy'
     if (-not (Test-Path -LiteralPath $testDirectory)) {
         [void](New-Item -ItemType Directory -Path $testDirectory)
     }
@@ -183,7 +186,7 @@ Test-Case '内部原子复制会完整替换目标文件' {
 }
 
 Test-Case '本地策略路径使用官方 file URI 格式' {
-    $xmlPath = Join-Path $repositoryRoot '.tmp\runtime\sites.xml'
+    $xmlPath = Join-Path $testRunRoot 'runtime\sites.xml'
     $policyValue = & (Get-Module CompatBridge) {
         param($Path)
         Get-CompatBridgeSiteListPolicyValue -XmlPath $Path
@@ -193,8 +196,8 @@ Test-Case '本地策略路径使用官方 file URI 格式' {
 }
 
 Test-Case '备份引用不能越出数据目录' {
-    $runtimeRoot = Join-Path $repositoryRoot '.tmp\runtime-boundary'
-    $outside = Join-Path $repositoryRoot '.tmp\outside-manifest.json'
+    $runtimeRoot = Join-Path $testRunRoot 'runtime-boundary'
+    $outside = Join-Path $testRunRoot 'outside-manifest.json'
     [System.IO.File]::WriteAllText($outside, '{}')
     $rejected = $false
     try {
@@ -211,7 +214,7 @@ Test-Case '备份引用不能越出数据目录' {
 }
 
 Test-Case '状态检查会识别中断事务' {
-    $interruptedRoot = Join-Path $repositoryRoot '.tmp\interrupted-status'
+    $interruptedRoot = Join-Path $testRunRoot 'interrupted-status'
     if (-not (Test-Path -LiteralPath $interruptedRoot)) {
         [void](New-Item -ItemType Directory -Path $interruptedRoot)
     }
@@ -223,10 +226,7 @@ Test-Case '状态检查会识别中断事务' {
 }
 
 Test-Case '中断恢复 WhatIf 不创建运行目录' {
-    $recoverWhatIfRoot = Join-Path $repositoryRoot '.tmp\recover-whatif'
-    if (Test-Path -LiteralPath $recoverWhatIfRoot) {
-        Remove-Item -LiteralPath $recoverWhatIfRoot -Recurse -Force
-    }
+    $recoverWhatIfRoot = Join-Path $testRunRoot 'recover-whatif'
     Repair-CompatBridgeInterruptedTransaction -DataRoot $recoverWhatIfRoot -WhatIf
     Assert-True (-not (Test-Path -LiteralPath $recoverWhatIfRoot)) '恢复 WhatIf 不得创建文件或目录'
 }

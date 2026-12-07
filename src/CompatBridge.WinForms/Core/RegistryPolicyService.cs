@@ -7,7 +7,7 @@ using System.Security.Principal;
 
 namespace CompatBridge.Core
 {
-    internal sealed class RegistryPolicyService
+    internal class RegistryPolicyService
     {
         public const string EdgePolicySubKey = @"SOFTWARE\Policies\Microsoft\Edge";
         public const string LegacyIePolicySubKey =
@@ -15,8 +15,23 @@ namespace CompatBridge.Core
         public const string IntegrationLevelName = "InternetExplorerIntegrationLevel";
         public const string SiteListName = "InternetExplorerIntegrationSiteList";
         public const string CloudSiteListName = "InternetExplorerIntegrationCloudSiteList";
+        public const string InitialListDelayName = "DelayNavigationsForInitialSiteListDownload";
+        public const string SiteRedirectName = "InternetExplorerIntegrationSiteRedirect";
 
-        public EnvironmentStatus GetEnvironmentStatus(RuntimePaths paths)
+        internal static RegistryValueSnapshot KeepInPageNavigations
+        {
+            get { return new RegistryValueSnapshot
+                { Exists = true, Kind = (int)RegistryValueKind.DWord, DwordValue = 2 }; }
+        }
+
+        private static readonly RegistryValueSnapshot Enabled = new RegistryValueSnapshot
+        {
+            Exists = true,
+            Kind = (int)RegistryValueKind.DWord,
+            DwordValue = 1
+        };
+
+        public virtual EnvironmentStatus GetEnvironmentStatus(RuntimePaths paths)
         {
             EnvironmentStatus status = new EnvironmentStatus
             {
@@ -91,7 +106,7 @@ namespace CompatBridge.Core
                     if (string.Equals(state.Phase, "Applying", StringComparison.Ordinal))
                     {
                         status.Conflicts.Add(
-                            "检测到中断的 CompatBridge 事务，请先执行“恢复中断事务”。");
+                            "上次操作中断，请在“诊断与恢复”中恢复。");
                     }
                     else if (!string.Equals(
                         state.Phase,
@@ -129,7 +144,41 @@ namespace CompatBridge.Core
                 status.Conflicts.Add(
                     "HKLM 已配置 IE 模式集成级别，但不存在 CompatBridge 状态文件。");
             }
-            if (machineList.Exists)
+            if (status.IsManaged)
+            {
+                if (!IsIntegrationEnabled(machineLevel))
+                {
+                    status.Conflicts.Add(
+                        "IE 模式集成策略已更改或缺失。");
+                }
+                if (!IsExpectedSiteList(machineList, state.ManagedSiteListValue))
+                {
+                    status.Conflicts.Add(
+                        "站点列表策略已更改或缺失。");
+                }
+                else if (!IsManagedSiteListPolicyValue(paths, state.ManagedSiteListValue) ||
+                    !File.Exists(GetLocalPathFromPolicyValue(state.ManagedSiteListValue)))
+                {
+                    status.Conflicts.Add(
+                        "已发布的站点列表缺失或路径无效。");
+                }
+                else
+                {
+                    status.PublishedSiteListValue = state.ManagedSiteListValue;
+                }
+                if (state.ManagesInitialListDelay &&
+                    !SnapshotEquals(GetInitialListDelay(), Enabled))
+                {
+                    status.Conflicts.Add("首次加载站点列表的等待策略已更改或缺失。");
+                }
+                if (state.ManagesSiteRedirect &&
+                    (!SnapshotEquals(GetSiteRedirect(), KeepInPageNavigations) ||
+                        GetSnapshot(RegistryHive.CurrentUser, EdgePolicySubKey, SiteRedirectName).Exists))
+                {
+                    status.Conflicts.Add("登录跳转策略已被外部修改，无法继续修改。");
+                }
+            }
+            else if (machineList.Exists)
             {
                 string value = SnapshotAsString(machineList);
                 bool expectedPath =
@@ -155,10 +204,11 @@ namespace CompatBridge.Core
             }
 
             status.HasBlockingConflict = status.Conflicts.Count > 0;
+            status.IsManaged = status.IsManaged && !status.HasBlockingConflict;
             return status;
         }
 
-        public void AssertMutationPreflight(
+        public EnvironmentStatus AssertMutationPreflight(
             RuntimePaths paths,
             AppState state,
             SiteListService siteLists)
@@ -171,13 +221,13 @@ namespace CompatBridge.Core
             if (!status.IsSupported)
             {
                 throw new InvalidOperationException(
-                    "当前环境不支持安全应用 IE 模式策略：" +
+                    "无法应用 IE 模式策略：" +
                     string.Join("；", status.SupportIssues.ToArray()));
             }
             if (status.HasBlockingConflict)
             {
                 throw new InvalidOperationException(
-                    "检测到阻止性策略冲突：" +
+                    "策略冲突，无法继续：" +
                     string.Join("；", status.Conflicts.ToArray()));
             }
 
@@ -186,9 +236,9 @@ namespace CompatBridge.Core
                 if (File.Exists(paths.Xml))
                 {
                     throw new InvalidOperationException(
-                        "数据目录中已存在无法证明归属的 sites.xml，不得静默接管。");
+                        "数据目录中的 sites.xml 归属不明，请先人工检查。");
                 }
-                return;
+                return status;
             }
 
             if (state.SchemaVersion != 1 ||
@@ -248,26 +298,24 @@ namespace CompatBridge.Core
                 GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, IntegrationLevelName);
             RegistryValueSnapshot list =
                 GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, SiteListName);
-            if (!level.Exists ||
-                level.Kind != (int)RegistryValueKind.DWord ||
-                level.DwordValue != 1)
+            if (!IsIntegrationEnabled(level))
             {
                 throw new InvalidOperationException(
                     "CompatBridge 管理的 IE 模式集成策略已被外部修改或删除。");
             }
-            if (!list.Exists ||
-                list.Kind != (int)RegistryValueKind.String ||
-                !string.Equals(
-                    list.StringValue,
-                    state.ManagedSiteListValue,
-                    StringComparison.Ordinal))
+            if (!IsExpectedSiteList(list, state.ManagedSiteListValue))
             {
                 throw new InvalidOperationException(
                     "CompatBridge 管理的站点列表策略已被外部修改或删除。");
             }
+            if (state.ManagesSiteRedirect)
+            {
+                VerifySiteRedirect();
+            }
+            return status;
         }
 
-        public RegistryValueSnapshot GetSnapshot(
+        public virtual RegistryValueSnapshot GetSnapshot(
             RegistryHive hive,
             string subKey,
             string name)
@@ -276,7 +324,12 @@ namespace CompatBridge.Core
                 RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
             using (RegistryKey key = baseKey.OpenSubKey(subKey, false))
             {
-                if (key == null || Array.IndexOf(key.GetValueNames(), name) < 0)
+                if (key == null || !Array.Exists(
+                    key.GetValueNames(),
+                    delegate(string valueName)
+                    {
+                        return string.Equals(valueName, name, StringComparison.OrdinalIgnoreCase);
+                    }))
                 {
                     return new RegistryValueSnapshot { Exists = false };
                 }
@@ -313,7 +366,7 @@ namespace CompatBridge.Core
             }
         }
 
-        public void SetManagedPolicies(string siteListValue)
+        public virtual void SetManagedPolicies(string siteListValue)
         {
             using (RegistryKey baseKey = RegistryKey.OpenBaseKey(
                 RegistryHive.LocalMachine,
@@ -331,21 +384,110 @@ namespace CompatBridge.Core
                 GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, IntegrationLevelName);
             RegistryValueSnapshot list =
                 GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, SiteListName);
-            if (!level.Exists ||
-                level.Kind != (int)RegistryValueKind.DWord ||
-                level.DwordValue != 1 ||
-                !list.Exists ||
-                list.Kind != (int)RegistryValueKind.String ||
-                !string.Equals(
-                    list.StringValue,
-                    siteListValue,
-                    StringComparison.Ordinal))
+            if (!IsIntegrationEnabled(level) || !IsExpectedSiteList(list, siteListValue))
             {
                 throw new InvalidOperationException("策略写入后的回读验证失败。");
             }
         }
 
-        public void Restore(
+        public RegistryValueSnapshot GetInitialListDelay()
+        {
+            return GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, InitialListDelayName);
+        }
+
+        public bool CanEnableInitialListDelay(string edgeVersion)
+        {
+            Version version;
+            return Version.TryParse(edgeVersion, out version) && version.Major >= 84 &&
+                !GetInitialListDelay().Exists &&
+                !GetSnapshot(RegistryHive.CurrentUser, EdgePolicySubKey, InitialListDelayName).Exists;
+        }
+
+        public void EnableInitialListDelay(string edgeVersion)
+        {
+            if (!CanEnableInitialListDelay(edgeVersion))
+            {
+                throw new InvalidOperationException("首次加载等待策略已被其他程序设置。");
+            }
+            Restore(InitialListDelayName, Enabled);
+        }
+
+        public void VerifyInitialListDelay()
+        {
+            if (!SnapshotEquals(GetInitialListDelay(), Enabled))
+            {
+                throw new InvalidOperationException("首次加载等待策略写入后的回读验证失败。");
+            }
+        }
+
+        public void RestoreInitialListDelay(RegistryValueSnapshot snapshot)
+        {
+            RegistryValueSnapshot current = GetInitialListDelay();
+            if (SnapshotEquals(current, snapshot))
+            {
+                return;
+            }
+            if ((current.Exists && !SnapshotEquals(current, Enabled)) ||
+                (snapshot.Exists && !SnapshotEquals(snapshot, Enabled)))
+            {
+                throw new InvalidOperationException("首次加载等待策略已被外部修改，无法恢复。");
+            }
+            Restore(InitialListDelayName, snapshot);
+        }
+
+        public RegistryValueSnapshot GetSiteRedirect()
+        {
+            return GetSnapshot(RegistryHive.LocalMachine, EdgePolicySubKey, SiteRedirectName);
+        }
+
+        public bool CanEnableSiteRedirect(string edgeVersion)
+        {
+            Version version;
+            return Version.TryParse(edgeVersion, out version) && version.Major >= 81 &&
+                !GetSiteRedirect().Exists &&
+                !GetSnapshot(RegistryHive.CurrentUser, EdgePolicySubKey, SiteRedirectName).Exists;
+        }
+
+        public void VerifySiteRedirect()
+        {
+            if (!SnapshotEquals(GetSiteRedirect(), KeepInPageNavigations) ||
+                GetSnapshot(RegistryHive.CurrentUser, EdgePolicySubKey, SiteRedirectName).Exists)
+            {
+                throw new InvalidOperationException("登录跳转策略已更改或回读验证失败。");
+            }
+        }
+
+        public void RestoreSiteRedirect(RegistryValueSnapshot snapshot)
+        {
+            RegistryValueSnapshot current = GetSiteRedirect();
+            if (GetSnapshot(RegistryHive.CurrentUser, EdgePolicySubKey, SiteRedirectName).Exists ||
+                (current.Exists && !SnapshotEquals(current, KeepInPageNavigations)) ||
+                (snapshot.Exists && !SnapshotEquals(snapshot, KeepInPageNavigations)))
+            {
+                throw new InvalidOperationException("登录跳转策略已被外部修改，未覆盖。");
+            }
+            if (!SnapshotEquals(current, snapshot))
+            {
+                Restore(SiteRedirectName, snapshot);
+            }
+        }
+
+        private static bool IsIntegrationEnabled(RegistryValueSnapshot level)
+        {
+            return level.Exists &&
+                level.Kind == (int)RegistryValueKind.DWord &&
+                level.DwordValue == 1;
+        }
+
+        private static bool IsExpectedSiteList(RegistryValueSnapshot list, string expectedValue)
+        {
+            return list.Exists &&
+                list.Kind == (int)RegistryValueKind.String &&
+                !string.IsNullOrWhiteSpace(expectedValue) &&
+                string.Equals(list.StringValue, expectedValue, StringComparison.Ordinal);
+        }
+
+        public virtual void Restore(
             string name,
             RegistryValueSnapshot snapshot)
         {

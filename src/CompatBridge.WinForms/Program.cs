@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Threading;
 using System.Windows.Forms;
+using CompatBridge.Core;
 
 namespace CompatBridge
 {
@@ -30,16 +31,39 @@ namespace CompatBridge
                 if (!createdNew)
                 {
                     MessageBox.Show(
-                        "CompatBridge 已经在运行。",
+                        "兼容桥已在运行。",
                         "兼容桥",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                     return;
                 }
 
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                DiagnosticLog.Current = new DiagnosticLog(DiagnosticLog.DefaultDirectory);
+                DiagnosticLog.Current.Write("Application", "Started", "Version=" + AppInfo.Version);
+                AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+                {
+                    DiagnosticLog.Current.Write("UnhandledException", "Error", Convert.ToString(e.ExceptionObject));
+                };
+                Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
+                {
+                    DiagnosticLog.Current.Error("ThreadException", e.Exception);
+                    MessageBox.Show(e.Exception.Message, "操作失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                };
+                try
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new MainForm());
+                }
+                catch (Exception error)
+                {
+                    DiagnosticLog.Current.Error("Application", error);
+                    MessageBox.Show(error.Message, "启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    DiagnosticLog.Current.Write("Application", "Stopped", string.Empty);
+                }
             }
         }
 
@@ -54,6 +78,11 @@ namespace CompatBridge
                     form.CreateControl();
                 }
                 using (BulkAddForm form = new BulkAddForm(
+                    new CompatBridge.Core.TransactionService()))
+                {
+                    form.CreateControl();
+                }
+                using (DiagnosticsForm form = new DiagnosticsForm(
                     new CompatBridge.Core.TransactionService()))
                 {
                     form.CreateControl();

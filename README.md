@@ -11,128 +11,100 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/BaiQue3rL/CompatBridge" alt="MIT License"></a>
 </p>
 
-<p align="center"><strong>批量管理 Edge IE 模式站点，一键添加，随时撤销。</strong></p>
+管理 Microsoft Edge 的 IE 模式网址，支持添加、删除、批量导入和撤销。
 
-CompatBridge 是面向 Windows 的 Microsoft Edge IE 模式兼容工具，使用官方
-Enterprise Mode Site List v2 和 Edge 策略管理需要 IE11 内核的 OA、ERP、CRM
-等旧系统。它不会修改 Edge 用户数据，也不会模拟浏览器点击。
-
-关键词：Microsoft Edge IE mode、Edge 兼容模式、Enterprise Mode Site List v2、
-IE11、旧版 OA/ERP/CRM、Windows 浏览器兼容性。
-
-> 当前预览版：`v0.3.5-preview`<br>
-> [下载 v0.3.5-preview 绿色版](https://github.com/BaiQue3rL/CompatBridge/releases/tag/v0.3.5-preview)
-
-## 软件界面
-
-主界面只保留最直接的操作：输入网址后添加，或在现有列表中找到网址并删除。
-
-![CompatBridge Edge IE 模式站点管理主界面](docs/images/main-window.png)
-
-批量添加支持多行粘贴、Excel 一列以及 TXT/CSV 导入，并在写入前区分有效、
-已存在、重复、非法和冲突项。
-
-![CompatBridge 批量添加与 Enterprise Mode Site List 预览](docs/images/batch-add.png)
-
-> 截图中的域名和 IP 仅为界面展示示例。
+[下载 v0.3.5-preview 绿色版](https://github.com/BaiQue3rL/CompatBridge/releases/tag/v0.3.5-preview)
 
 ## 使用方法
 
-1. 从 [Releases](https://github.com/BaiQue3rL/CompatBridge/releases/tag/v0.3.5-preview)
-   下载绿色版 ZIP 并解压；
-2. 双击 `CompatBridge.exe`，接受 Windows 管理员权限提示；
-3. 输入需要 IE 模式的网址并点击“添加”；
-4. 删除时在列表中找到对应网址，点击“删除”；
-5. Edge 正在运行时，按提示保存网页内容并确认是否重启。
+1. 解压绿色版 ZIP，双击 `CompatBridge.exe` 并接受管理员权限提示。
+2. 输入需要 IE 模式的域名或任意页面网址，点击“添加”，默认对整站生效。删除时点击对应行的“删除”。
+3. 保存网页内容并重启 Edge。列表载入后，用「复制原网址」访问。
+   若仍使用 Chromium，在 `edge://compat/enterprise` 核对版本，必要时选择「强制更新」。
 
-## 功能特性
+![兼容桥主界面](docs/images/main-window.png)
 
-仓库目前包含 C# WinForms 绿色版和 PowerShell 验证原型：
+“批量添加”支持多行或 Excel 单列粘贴，以及 TXT/CSV 导入（CSV 读取第一列）。
+预览后点击“添加有效网址”，添加有效的新网址。
+完整网址默认提取域名并保留显式端口，例如 `https://xxx.com/login` 保存为 `xxx.com`，
+该站点的登录页和其他路径均使用 IE 模式；原网址保留供访问。
+需要限制范围时，在批量添加中勾选“仅匹配输入路径”。
+新旧系统共用一个认证域名时，可将该域名添加为「登录中转（跟随当前模式）」。
 
-- `CompatBridge.exe` 为独立 C# 程序，不封装 PowerShell；
-- AnyCPU 单 EXE，目标 .NET Framework 4.8；
-- 双击后申请管理员权限，无需安装服务或写入程序目录；
-- 主界面采用“输入网址 → 添加”和“找到网址 → 删除”的直接流程；
-- 次级“批量添加”入口支持多行/Excel 一列粘贴、TXT/CSV 导入、
-  分类预览及只添加有效的新网址；
-- 诊断、撤销和初始状态恢复收纳在独立的“诊断与恢复”窗口；
+![批量添加](docs/images/batch-add.png)
 
-- 将域名、IPv4、带协议/端口/路径的 URL 规范化为 Site List v2 条目；
-- 批量预览有效项、重复项和非法项；
-- 生成及读取 Enterprise Mode Site List v2 XML；
-- 原子写入 XML；
-- 只读检查管理员权限、Edge 版本及 HKLM/HKCU 策略冲突；
-- 每次策略变更前保存 XML、状态和精确注册表快照，失败时自动回滚；
-- 支持撤销上一次操作和完整恢复工具运行前状态；
-- 断电或进程终止后可识别并恢复未完成事务；
-- 所有变更使用单调递增版本，并用新的本地发布地址规避 Edge 旧列表缓存；
-- `add`/`remove` 默认只预览，只有显式增加 `-Apply` 才会修改策略；
-- 永远不会自动强杀或重启 Edge。
+“诊断与恢复”可查看环境问题、撤销上次变更或恢复初始状态。
+删除最后一个网址也会恢复 CompatBridge 接管前的站点列表和策略。
 
-PowerShell 原型已在 Windows 10 与系统级 Edge 150 上完成注册表、XML、版本递增、
-删除、撤销和基线恢复演练。C# WinForms 0.3 预览版已完成真实的重复添加、删除、
-再次添加、撤销和版本化策略地址迁移，并通过核心测试与主窗口启动、布局检查。
+旧版添加过登录页路径时，在主界面重新添加该网址即可更新为整站规则，并合并相同设置的旧路径规则。
+Edge 81 及以上在添加整站时自动配置登录跳转，已有跳转策略时沿用原设置。
+重启 Edge 后，该策略让所有 IE 模式页面通过表单或链接前往列表外的网址时继续使用 IE 模式。
+
+程序自动将诊断日志写入用户“文档”文件夹下的 `CompatBridge\Logs`，记录环境、
+站点规则、策略快照、操作结果和异常。“诊断与恢复”可打开或更改本次运行的日志目录。
+若需定位网页本身的 404 请求，点击“采集网页网络日志”，按提示采集 Edge 网络日志，
+并与程序的 `.jsonl` 日志一同提供。
+
+## 运行要求与输入
+
+- Windows 10/11 或相应 Windows Server、.NET Framework 4.8；
+- 系统级安装且支持 IE 模式的 Microsoft Edge；
+- 本地管理员权限。
+
+网址支持域名、IPv4、HTTP(S) 以及端口和路径。匹配规则只包含主机、端口和路径。
+不支持 IPv6、通配符及含用户名或密码的网址。
+
+检测到现有策略冲突时，需先联系管理员处理。
+运行数据、备份和日志位于 `C:\ProgramData\CompatBridge`。
 
 ## PowerShell 验证原型（开发者）
 
 要求：Windows PowerShell 5.1。
 
 ```powershell
-# 批量预览（支持换行或从 Excel 复制的一列）
+# 预览
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 preview -InputText @'
 oa.example.com
 https://erp.example.com:8443/legacy/login?from=edge
 192.168.1.20
 '@
 
-# 从 TXT/CSV 预览
-.\src\CompatBridge.PowerShell\CompatBridge.ps1 preview -File .\sites.txt
-
-# 生成 XML（仅生成文件，不修改注册表）
+# 生成 XML
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 build `
   -File .\sites.txt `
   -OutputPath .\artifacts\sites.xml
 
-# 只读环境检查
+# 检查环境
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 status
 
-# 添加与删除：先预览，再显式应用
+# 添加与删除
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 add -File .\sites.txt
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 add -File .\sites.txt -Apply
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 remove -File .\remove.txt -Apply
 
-# 撤销最近一次操作，或完整恢复首次运行前状态
+# 撤销与恢复
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 undo -Apply
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 restore -Apply
 
-# status 提示存在中断事务时
+# 恢复中断事务
 .\src\CompatBridge.PowerShell\CompatBridge.ps1 recover -Apply
 
-# 运行测试
-.\tests\Run-Tests.ps1
-
-# 如果本机执行策略禁止脚本，只对这个子进程临时绕过（不修改系统设置）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
+# 查看全部命令
+.\src\CompatBridge.PowerShell\CompatBridge.ps1 help
 ```
 
-## 安全边界
-
-- 正式运行数据默认位于 `C:\ProgramData\CompatBridge`。
-- 构建输出集中位于仓库的 `artifacts` 目录。
-- 查询字符串和片段会从 XML 条目中剔除并产生警告；通配符、凭据、非 HTTP(S)
-  协议和非法端口会被拒绝。
-- 检测到 M365 Cloud Site List、HKCU 冲突策略或无法证明由 CompatBridge 管理的
-  现有 HKLM 站点列表时，后续策略应用必须停止并要求人工处理。
+`add`/`remove` 不带 `-Apply` 时仅预览；`build` 只生成 XML。
 
 真实机器验证步骤见 [docs/REAL_MACHINE_TEST.md](docs/REAL_MACHINE_TEST.md)。
-本次实测记录见
+历史验证记录见
 [docs/VALIDATION_2026-07-30.md](docs/VALIDATION_2026-07-30.md)。
 
-## 构建绿色版
+## 构建与验证
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-  .\build\Build-Portable.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Portable.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
+.\artifacts\portable\CompatBridge.exe --smoke-test
 ```
 
 输出：
@@ -143,15 +115,6 @@ artifacts\portable\使用说明.txt
 artifacts\portable\SHA256.txt
 artifacts\CompatBridge-portable-v0.3.5-preview.zip
 ```
-
-## 品牌资源
-
-- `assets/compatbridge-logo-final.png`：透明背景主 Logo；
-- `assets/compatbridge-logo.svg`：严格左右镜像的矢量源文件；
-- `assets/CompatBridge.ico`：Windows 多尺寸应用图标；
-- `assets/compatbridge-icon-sizes.png`：小尺寸辨识度预览；
-- `assets/LOGO_PROMPT.md`：生成提示词和生产处理记录。
-- `build/Build-Logo.ps1`：从精确几何坐标生成 PNG 和多尺寸 ICO。
 
 ## 许可证
 

@@ -1,13 +1,12 @@
 # CompatBridge 项目交接文档
 
-最后更新：2026-08-22<br>
+最后更新：2026-11-18<br>
 当前公开版本：`v0.3.5-preview`<br>
 GitHub：<https://github.com/BaiQue3rL/CompatBridge>
 
 ## 1. 项目定位
 
-CompatBridge（中文名“兼容桥”）用于批量管理 Microsoft Edge IE 模式站点。
-宣传语：**批量管理 Edge IE 模式站点，一键添加，随时撤销。**
+CompatBridge（中文名“兼容桥”）用于管理 Microsoft Edge IE 模式站点。
 
 目标用户是仍需使用 IE11 内核访问 OA、ERP、CRM 等旧系统的 Windows 用户。
 Edge 手工添加的本地 IE 模式站点默认会在 30 天后失效，因此本工具采用微软官方：
@@ -30,7 +29,31 @@ Edge 手工添加的本地 IE 模式站点默认会在 30 天后失效，因此�
    - TXT/CSV 导入（CSV 读取第一列）；
    - 预览可添加、已存在、重复、非法及冲突项；
    - 只写入有效的新网址；
-4. “诊断与恢复”窗口仅保留刷新、撤销上次变更、恢复初始状态。
+4. “诊断与恢复”可核对本地发布版本、撤销上次变更及恢复初始状态。检测到中断时提供恢复入口。
+
+单条添加保留原网址供复制。批量添加的“登录中转（跟随当前模式）”生成中立站点规则。
+
+默认添加为整站规则：即使输入 `https://xxx.com/login`，也保存为 `xxx.com`，
+保留显式端口，忽略路径；普通 IE 模式条目设置 `allow-redirect="true"`，确保从
+重定向链进入该站点也使用 IE 模式。不会把输入的子域名提升到上级域名。
+批量添加中的“仅匹配输入路径”默认未选，选中后保留原来的路径范围。
+重新添加旧站点时，在同一事务中合并同主机、同显式端口且兼容模式/打开模式相同的
+旧路径规则；不同兼容模式或中立规则会报告冲突，不静默覆盖，其他主机/端口保留。
+
+2026-11-18 用户在实际 OA 上确认，整站添加后，登录及登录后原先报错的操作已恢复。
+
+单条或批量添加普通 IE 模式整站时，在同一事务中启用
+`InternetExplorerIntegrationSiteRedirect=2`。重新添加已有整站也会补齐这项策略。
+重启 Edge 后，所有 IE 模式页面通过表单、脚本或链接前往列表外地址时继续使用 IE 模式。
+接管条件为 Edge 81 及以上且 HKLM、HKCU 均未配置该策略。其他情况沿用已有跳转设置，
+仍可添加整站。单独添加中立站点或仅匹配输入路径时保留原策略状态。
+撤销、回滚和中断恢复会还原相应的规则与策略归属。删除最后一条 IE 规则或恢复基线时释放接管的跳转策略。
+
+自动诊断日志默认写入用户“文档”文件夹的 `CompatBridge\Logs`，每次启动单独生成
+UTF-8 `.jsonl`，记录程序文件哈希、环境、HKLM/HKCU 相关策略、规则、事务结果和异常。
+事务日志及版本序列仍保留在 ProgramData，诊断日志写入失败不会导致策略事务回滚。
+可在诊断窗口更改本次运行的日志目录；URL 用户信息、查询和片段在诊断日志中脱敏。
+普通程序日志无法直接捕获网页请求，诊断窗口提供 Edge `edge://net-export` 采集步骤。
 
 已经移除了不能可靠进入对应 Edge 内部页面的“检查 Edge 策略”和
 “检查 IE 模式列表”按钮。
@@ -46,11 +69,12 @@ Edge 手工添加的本地 IE 模式站点默认会在 30 天后失效，因此�
 
 规范化规则：
 
-- XML 只保留 host/IP、可选端口和路径；
+- XML 支持 host/IP、可选端口和路径；默认 GUI 添加只保留 host/IP 和显式端口，路径须通过批量选项明确保留；
 - 不写入协议、查询字符串或片段；
 - 拒绝通配符、凭据、非 HTTP(S) 协议、非法主机和非法端口；
 - 当前明确拒绝 IPv6；
 - 默认生成 `<open-in>IE11</open-in>`；
+- GUI 的普通 IE 模式条目默认添加 `allow-redirect="true"`；
 - 默认生成 `<compat-mode>Default</compat-mode>`。
 
 ## 4. Edge 策略与运行目录
@@ -64,6 +88,11 @@ HKLM\SOFTWARE\Policies\Microsoft\Edge
 ```
 
 实际实现或变更前必须重新核对微软当前文档，尤其是 HKLM/HKCU 适用范围和策略优先级。
+
+Edge 84 及以上且原策略未配置时，兼容桥还会设置
+`DelayNavigationsForInitialSiteListDownload`，首次打开页面时等待初始列表。
+该策略随兼容桥接管状态备份和恢复。有旧缓存的 Edge 需要在
+`edge://compat/enterprise` 核对新版本，必要时选择“强制更新”。
 
 正式运行数据位于：
 
@@ -94,6 +123,15 @@ C:\ProgramData\CompatBridge\
 
 不要将这些逻辑简化回“覆盖同一个 sites.xml”或允许版本倒退，否则问题会复现。
 
+### Edge 92 的程序内重启
+
+在 Edge 92.0.902.67 中，外部启动 `msedge.exe edge://restart` 实测只打开新标签页，
+原浏览器进程仍在运行，策略仍需真正重启后才能生效。
+
+当前在用户确认后，通过 `CloseMainWindow` 请求关闭当前 Windows 会话内的 Edge
+窗口，等待进程退出后再正常启动。每个窗口只请求关闭一次；20 秒内未完全退出时
+提示用户处理关闭提示或托盘后台进程，不强制结束进程，也不报告重启成功。
+
 ### 安全恢复
 
 - 首次修改前保存工具接管前的精确注册表快照；
@@ -111,6 +149,7 @@ src/CompatBridge.WinForms/
   MainForm.cs                 简化后的主窗口
   BulkAddForm.cs              批量添加、导入与预览
   DiagnosticsForm.cs          诊断、撤销、基线恢复
+    EdgeRestartService.cs       确认后的正常关闭与重启
   Program.cs                  程序入口和烟雾测试入口
   Core/
     InputNormalizer.cs        URL 解析与规范化
@@ -120,6 +159,7 @@ src/CompatBridge.WinForms/
     TransactionService.cs     事务、备份、添加、删除、恢复
     VersionSequenceService.cs 单调递增版本序列
     JsonFileStore.cs          原子 JSON 存储
+    DiagnosticLog.cs          用户文档中的会话诊断日志
     Models.cs                 数据模型和当前版本
 
 src/CompatBridge.PowerShell/  功能验证原型
@@ -158,8 +198,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 
 最后一次验证结果：
 
-- C# 核心测试：17/17；
-- PowerShell 回归测试：21/21；
+- C# 核心测试：35/35，覆盖整站规则合并、登录跳转的自动配置、外部策略保护、撤销和中断恢复。
+- PowerShell 回归测试：22/22；
 - WinForms 启动烟雾测试：通过；
 - EXE 内嵌图标左右像素差异：0；
 - ICO 含 16、20、24、32、40、48、64、128、256 px 九层。
@@ -176,10 +216,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 
 GitHub README 已包含：
 
-- 软件主界面截图；
-- 批量添加截图；
-- 版本、Windows、.NET 和 MIT 徽章；
-- Edge IE mode、Enterprise Mode Site List、IE11 等搜索关键词。
+- 主界面与批量添加截图；
+- 运行要求、输入格式及操作说明；
+- 版本、Windows、.NET 和 MIT 徽章。
 
 仓库 Topics 已覆盖 `microsoft-edge`、`edge-ie-mode`、`edge-compatibility`、
 `enterprise-mode-site-list`、`ie11`、`windows-10`、`windows-11` 等。
@@ -227,3 +266,9 @@ git config --global --add safe.directory E:/CompatBridge
   因此相关按钮已移除；
 - 不要把测试截图中的示例域名当成真实策略目标；
 - 大规模多机部署尚未实现，未来可考虑 HTTPS 中央站点列表配合 GPO/Intune。
+
+登录跳转策略及网络诊断参考（2026-11-18 核对）：
+
+- <https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/InternetExplorerIntegrationSiteRedirect>
+- <https://learn.microsoft.com/en-us/deployedge/edge-ie-mode-site-list-manager>
+- <https://learn.microsoft.com/en-us/deployedge/edge-ie-mode-faq#incomplete-neutral-site-configurations>

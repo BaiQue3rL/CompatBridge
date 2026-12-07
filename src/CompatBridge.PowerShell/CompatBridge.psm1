@@ -33,7 +33,7 @@ function ConvertTo-CompatBridgeAsciiHost {
     $ipAddress = $null
     if ([System.Net.IPAddress]::TryParse($trimmedHost, [ref]$ipAddress)) {
         if ($ipAddress.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
-            throw '当前原型暂不接受 IPv6；需先在真实 Edge Site List 中验证格式。'
+            throw '暂不支持 IPv6。'
         }
         if ($ipAddress.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
             throw '不支持的 IP 地址类型。'
@@ -84,12 +84,12 @@ function ConvertTo-CompatBridgeSiteEntry {
         }
 
         if ($value.Contains('*')) {
-            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage 'Enterprise Mode Site List 不接受通配符。'
+            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '网址不支持通配符。'
         }
 
         if ($value -match '^[a-zA-Z][a-zA-Z0-9+.-]*://' -and
             $value -notmatch '^(?i:https?)://') {
-            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '仅接受 HTTP 或 HTTPS URL。'
+            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '仅支持 HTTP 或 HTTPS 网址。'
         }
 
         $candidate = $value
@@ -99,11 +99,11 @@ function ConvertTo-CompatBridgeSiteEntry {
 
         $uri = $null
         if (-not [System.Uri]::TryCreate($candidate, [System.UriKind]::Absolute, [ref]$uri)) {
-            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '无法解析为有效的域名、IP 或 URL。'
+            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '域名、IP 或网址格式无效。'
         }
 
         if ($uri.Scheme -notin @('http', 'https')) {
-            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '仅接受 HTTP 或 HTTPS URL。'
+            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '仅支持 HTTP 或 HTTPS 网址。'
         }
         if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
             return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage 'URL 不得包含用户名或密码。'
@@ -115,7 +115,7 @@ function ConvertTo-CompatBridgeSiteEntry {
             return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '缺少主机名。'
         }
         if ($authority.StartsWith('[')) {
-            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '当前原型暂不接受 IPv6；需先在真实 Edge Site List 中验证格式。'
+            return New-CompatBridgeInvalidEntry -Raw $raw -ErrorMessage '暂不支持 IPv6。'
         }
 
         $authorityMatch = [regex]::Match($authority, '^(?<host>[^:]+)(?::(?<port>[0-9]+))?$')
@@ -148,13 +148,10 @@ function ConvertTo-CompatBridgeSiteEntry {
             $warnings.Add('已移除 URL 片段。')
         }
 
-        $escapedPath = $uri.GetComponents([System.UriComponents]::Path, [System.UriFormat]::UriEscaped)
-        $normalizedPath = ''
-        if (-not [string]::IsNullOrEmpty($escapedPath)) {
-            $normalizedPath = '/' + $escapedPath.TrimStart('/')
-            if ($normalizedPath -eq '/') {
-                $normalizedPath = ''
-            }
+        $pathComponents = [System.UriComponents]::Path -bor [System.UriComponents]::KeepDelimiter
+        $normalizedPath = $uri.GetComponents($pathComponents, [System.UriFormat]::UriEscaped)
+        if ($normalizedPath -eq '/') {
+            $normalizedPath = ''
         }
 
         $siteUrl = $hostName
@@ -253,7 +250,8 @@ function Get-CompatBridgeInputPreview {
                             $existingAllowRedirect = [bool]$existingEntry.AllowRedirect
                         }
                         if ($existingCompatMode -ne $CompatMode -or
-                            $existingAllowRedirect -ne $AllowRedirect.IsPresent) {
+                            $existingAllowRedirect -ne $AllowRedirect.IsPresent -or
+                            ($existingEntry.PSObject.Properties['FollowCurrentMode'] -and $existingEntry.FollowCurrentMode)) {
                             $classification = 'ConflictSettings'
                         }
                     }
@@ -344,7 +342,13 @@ function New-CompatBridgeSiteListDocument {
             if ($allowRedirect) {
                 $writer.WriteAttributeString('allow-redirect', 'true')
             }
-            $writer.WriteString('IE11')
+            $openMode = if ($site.PSObject.Properties['FollowCurrentMode'] -and $site.FollowCurrentMode) {
+                'None'
+            }
+            else {
+                'IE11'
+            }
+            $writer.WriteString($openMode)
             $writer.WriteEndElement()
             $writer.WriteEndElement()
         }
@@ -406,14 +410,16 @@ function Import-CompatBridgeSiteList {
         if ($compatNode.InnerText -notin @('Default', 'IE8Enterprise', 'IE7Enterprise')) {
             throw "站点条目使用不支持的 compat-mode：$url"
         }
-        if ($openInNode.InnerText.Trim() -ne 'IE11') {
-            throw "站点条目必须使用 open-in=IE11：$url"
+        $openMode = $openInNode.InnerText.Trim()
+        if ($openMode -notin @('IE11', 'None')) {
+            throw "站点条目使用不支持的 open-in：$url"
         }
 
         $sites.Add([pscustomobject]@{
             Url = $url
             CompatMode = $compatNode.InnerText
             AllowRedirect = ($openInNode.GetAttribute('allow-redirect') -eq 'true')
+            FollowCurrentMode = ($openMode -eq 'None')
         })
     }
 
@@ -611,7 +617,7 @@ function Get-CompatBridgeEnvironmentStatus {
         }
     }
     if ($hklmLevel.Exists -and -not (Test-Path -LiteralPath $statePath -PathType Leaf)) {
-        $conflicts.Add('HKLM 已配置 IE 模式集成级别，但不存在 CompatBridge 状态文件；不得假定该策略归本工具所有。')
+        $conflicts.Add('HKLM 已配置 IE 模式集成级别，但缺少 CompatBridge 状态文件。')
     }
     if ($hklmList.Exists) {
         $listValue = [string]$hklmList.Value
@@ -1063,15 +1069,15 @@ function Assert-CompatBridgeMutationPreflight {
         throw '修改 HKLM Edge 策略需要管理员权限。'
     }
     if (-not $status.IsSupported) {
-        throw ('当前环境不支持安全应用 IE 模式策略：' + ($status.SupportIssues -join '；'))
+        throw ('无法应用 IE 模式策略：' + ($status.SupportIssues -join '；'))
     }
     if ($status.HasBlockingConflict) {
-        throw ('检测到阻止性策略冲突：' + ($status.Conflicts -join '；'))
+        throw ('策略冲突，无法继续：' + ($status.Conflicts -join '；'))
     }
 
     if ($null -eq $State) {
         if (Test-Path -LiteralPath $Paths.Xml -PathType Leaf) {
-            throw '数据目录中已存在无法证明归属的 sites.xml；请先人工确认并导入，不得静默接管。'
+            throw '数据目录中的 sites.xml 归属不明，请先人工检查。'
         }
     }
     else {
@@ -1241,7 +1247,7 @@ function Add-CompatBridgeSites {
         }
         $conflicting = @($preview | Where-Object Classification -eq 'ConflictSettings')
         if ($conflicting.Count -gt 0) {
-            throw ('现有站点使用不同的兼容设置，原型不会静默覆盖：' +
+            throw ('兼容设置冲突，未添加：' +
                 (($conflicting | ForEach-Object Url) -join '；'))
         }
 
@@ -1323,13 +1329,13 @@ function Remove-CompatBridgeSites {
                 Matched = @()
                 NotFound = $notFound
                 Preview = $preview
-                Message = '没有匹配到可删除的站点。'
+                Message = '未找到要删除的网址。'
             }
         }
 
         $state = Read-CompatBridgeState -Paths $paths
         if ($null -eq $state) {
-            throw '缺少 CompatBridge 状态文件，拒绝修改无法证明归属的站点列表。'
+            throw '缺少 CompatBridge 状态文件，无法确认站点列表归属。'
         }
         if ([int]$state.CurrentVersion -ge 999999999) {
             throw 'Site List 版本号已达到原型上限，无法继续递增。'
@@ -1497,7 +1503,7 @@ function Repair-CompatBridgeInterruptedTransaction {
             -Right $pendingManifest.Registry.InternetExplorerIntegrationSiteList) -or
             (Test-CompatBridgeRegistrySnapshotEqual -Left $currentList -Right $intendedList)
         if (-not $levelIsExpected -or -not $listIsExpected) {
-            throw '中断后策略又被外部修改；为避免覆盖组织策略，拒绝自动恢复。'
+            throw '中断后策略被外部修改，无法自动恢复。'
         }
 
         $safetyManifest = New-CompatBridgeBackup -Paths $paths -Operation 'InterruptedRecoverySafety'

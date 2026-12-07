@@ -76,19 +76,18 @@ namespace CompatBridge.Core
                         throw new InvalidDataException(
                             "站点条目使用不支持的 compat-mode：" + url);
                     }
-                    if (!string.Equals(
-                            openIn.InnerText.Trim(),
-                            "IE11",
-                            StringComparison.Ordinal))
+                    string openMode = openIn.InnerText.Trim();
+                    if (openMode != "IE11" && openMode != "None")
                     {
                         throw new InvalidDataException(
-                            "站点条目必须使用 open-in=IE11：" + url);
+                            "站点条目使用不支持的 open-in：" + url);
                     }
 
                     sites.Add(new ManagedSite
                     {
                         Url = url,
                         CompatMode = compat.InnerText,
+                        FollowCurrentMode = openMode == "None",
                         AllowRedirect = string.Equals(
                             openIn.GetAttribute("allow-redirect"),
                             "true",
@@ -154,7 +153,7 @@ namespace CompatBridge.Core
                         {
                             writer.WriteAttributeString("allow-redirect", "true");
                         }
-                        writer.WriteString("IE11");
+                        writer.WriteString(site.FollowCurrentMode ? "None" : "IE11");
                         writer.WriteEndElement();
                         writer.WriteEndElement();
                     }

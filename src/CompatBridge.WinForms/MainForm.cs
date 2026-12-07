@@ -1,7 +1,6 @@
 ﻿using CompatBridge.Core;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
@@ -19,18 +18,33 @@ namespace CompatBridge
         private TextBox _searchInput;
         private Button _addButton;
         private Button _bulkAddButton;
+        private LinkLabel _copyAddress;
         private DataGridView _siteGrid;
         private Label _environmentLabel;
         private Label _siteCountLabel;
         private Label _resultLabel;
         private List<ManagedSite> _sites = new List<ManagedSite>();
+        private bool _edgeRestartInProgress;
 
         public MainForm()
+            : this(new TransactionService())
         {
-            _service = new TransactionService();
+        }
+
+        internal MainForm(TransactionService service)
+        {
+            _service = service;
             InitializeWindow();
             BuildInterface();
-            Load += delegate { RefreshAll(); };
+            Load += delegate
+            {
+                RefreshAll();
+                _service.RecordDiagnostics("Startup");
+                if (_service.Diagnostics != null && !string.IsNullOrEmpty(_service.Diagnostics.LastError))
+                {
+                    SetResult("日志写入失败，请在“诊断与恢复”中更改日志目录。", false);
+                }
+            };
         }
 
         private void InitializeWindow()
@@ -81,7 +95,7 @@ namespace CompatBridge
             Panel header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 92,
+                Height = 74,
                 BackColor = Color.FromArgb(245, 248, 252)
             };
             Label title = new Label
@@ -90,18 +104,11 @@ namespace CompatBridge
                 Text = "兼容桥  CompatBridge",
                 Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(32, 32, 32),
-                Location = new Point(82, 14)
-            };
-            Label subtitle = new Label
-            {
-                AutoSize = true,
-                Text = "需要 IE 模式的网址，加进来就可以",
-                ForeColor = Color.FromArgb(90, 90, 90),
-                Location = new Point(85, 54)
+                Location = new Point(82, 20)
             };
             PictureBox logo = new PictureBox
             {
-                Location = new Point(24, 22),
+                Location = new Point(24, 15),
                 Size = new Size(44, 44),
                 SizeMode = PictureBoxSizeMode.Zoom,
                 BackColor = Color.Transparent
@@ -115,13 +122,12 @@ namespace CompatBridge
                 AutoSize = false,
                 TextAlign = ContentAlignment.MiddleRight,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(590, 24),
+                Location = new Point(590, 19),
                 Size = new Size(300, 36),
                 Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold)
             };
             header.Controls.Add(logo);
             header.Controls.Add(title);
-            header.Controls.Add(subtitle);
             header.Controls.Add(_environmentLabel);
             header.Resize += delegate
             {
@@ -144,7 +150,7 @@ namespace CompatBridge
             Label title = new Label
             {
                 AutoSize = true,
-                Text = "添加网址",
+                Text = "添加整站 IE 模式",
                 Font = new Font(Font, FontStyle.Bold),
                 Location = new Point(18, 15)
             };
@@ -170,15 +176,29 @@ namespace CompatBridge
             Label hint = new Label
             {
                 AutoSize = true,
-                Text = "例如：www.example.com 或 http://192.168.1.10:8080/oa",
+                Text = "支持域名、IP 和完整网址，按整站添加。",
                 ForeColor = Color.FromArgb(100, 100, 100),
                 Location = new Point(20, 91)
             };
+            _copyAddress = new LinkLabel
+            {
+                AutoSize = true,
+                Text = "复制原网址",
+                Location = hint.Location,
+                Visible = false
+            };
+            _copyAddress.LinkClicked += delegate
+            {
+                RunUi(delegate { Clipboard.SetText(_addressInput.Text.Trim()); });
+            };
+            _copyAddress.VisibleChanged += delegate { hint.Visible = !_copyAddress.Visible; };
+            _addressInput.TextChanged += delegate { _copyAddress.Visible = false; };
             card.Controls.Add(title);
             card.Controls.Add(_addressInput);
             card.Controls.Add(_bulkAddButton);
             card.Controls.Add(_addButton);
             card.Controls.Add(hint);
+            card.Controls.Add(_copyAddress);
             card.Resize += delegate
             {
                 _addButton.Left = card.ClientSize.Width -
@@ -253,13 +273,13 @@ namespace CompatBridge
             grid.ColumnHeadersHeight = 36;
             grid.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = "网址",
+                HeaderText = "匹配范围",
                 Name = "Url",
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
             });
             grid.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = "打开方式",
+                HeaderText = "配置模式",
                 Name = "Mode",
                 Width = 110
             });
@@ -361,7 +381,7 @@ namespace CompatBridge
             string input = _addressInput.Text.Trim();
             if (input.Length == 0)
             {
-                SetResult("请输入需要使用 IE 模式的网址。", false);
+                SetResult("请输入网址。", false);
                 _addressInput.Focus();
                 return;
             }
@@ -371,38 +391,30 @@ namespace CompatBridge
                 List<PreviewItem> preview = _service.PreviewAdd(
                     new[] { input },
                     "Default",
-                    false);
+                    true,
+                    matchWholeSite: true);
                 PreviewItem invalid = preview.FirstOrDefault(
                     delegate(PreviewItem item)
                     {
                         return item.Classification ==
-                            PreviewClassification.Invalid;
+                            PreviewClassification.Invalid ||
+                            item.Classification == PreviewClassification.ConflictSettings;
                     });
                 if (invalid != null)
                 {
-                    throw new InvalidOperationException(
-                        "网址格式不正确：" + invalid.Raw + "\r\n" +
-                        invalid.Error);
+                    throw new InvalidOperationException(invalid.Error);
                 }
 
-                int newCount = preview.Count(
-                    delegate(PreviewItem item)
-                    {
-                        return item.Classification ==
-                            PreviewClassification.Ready;
-                    });
                 OperationResult result = _service.AddSites(
                     new[] { input },
                     "Default",
-                    false);
-                _addressInput.Clear();
+                    true,
+                    matchWholeSite: true);
+                _copyAddress.Visible = result.Changed;
+                _addressInput.Focus();
+                _addressInput.SelectAll();
                 RefreshAll();
-                SetResult(
-                    newCount > 0
-                        ? "添加完成。"
-                        : "网址已经存在，已重新发布列表。",
-                    true);
-                OfferEdgeRestart(result);
+                ShowMutationResult(result);
             });
         }
 
@@ -422,12 +434,7 @@ namespace CompatBridge
                 OperationResult result =
                     _service.RemoveSites(new[] { url });
                 RefreshAll();
-                SetResult(
-                    string.IsNullOrWhiteSpace(result.Message)
-                        ? "已删除 " + url + "。"
-                        : result.Message,
-                    true);
-                OfferEdgeRestart(result);
+                ShowMutationResult(result);
             });
         }
 
@@ -440,12 +447,7 @@ namespace CompatBridge
                     return;
                 }
                 RefreshAll();
-                SetResult(
-                    "批量添加完成，共添加 " +
-                    dialog.AddedCount +
-                    " 个网址。",
-                    true);
-                OfferEdgeRestart(dialog.AppliedResult);
+                ShowMutationResult(dialog.AppliedResult);
             }
         }
 
@@ -455,9 +457,9 @@ namespace CompatBridge
             {
                 EnvironmentStatus environment =
                     _service.GetEnvironmentStatus();
+                UpdateEnvironment(environment);
                 _sites = _service.GetSites();
                 PopulateSites();
-                UpdateEnvironment(environment);
             }, false);
         }
 
@@ -485,7 +487,10 @@ namespace CompatBridge
             _siteGrid.Rows.Clear();
             foreach (ManagedSite site in visible)
             {
-                _siteGrid.Rows.Add(site.Url, "IE 模式", "删除");
+                _siteGrid.Rows.Add(
+                    site.Url,
+                    site.FollowCurrentMode ? "跟随当前模式" : "IE 模式",
+                    "删除");
             }
             _siteCountLabel.Text = "已添加的网址（" + _sites.Count + "）";
         }
@@ -498,65 +503,106 @@ namespace CompatBridge
             _bulkAddButton.Enabled = available;
             if (!environment.IsSupported)
             {
-                _environmentLabel.Text = "当前环境不支持";
+                _environmentLabel.Text = "环境不支持";
                 _environmentLabel.ForeColor = _danger;
             }
             else if (environment.HasBlockingConflict)
             {
-                _environmentLabel.Text = "检测到策略冲突";
+                _environmentLabel.Text = "策略冲突";
                 _environmentLabel.ForeColor = _danger;
                 SetResult(
                     environment.Conflicts.Count > 0
                         ? environment.Conflicts[0]
-                        : "检测到策略冲突，请打开诊断。",
+                        : "存在策略冲突，请查看“诊断与恢复”。",
                     false);
             }
             else
             {
-                _environmentLabel.Text = "环境正常";
+                _environmentLabel.Text = environment.IsManaged ? "本地策略已写入" : "可添加规则";
                 _environmentLabel.ForeColor = _success;
             }
         }
 
-        private void OfferEdgeRestart(OperationResult result)
+        private void ShowMutationResult(OperationResult result)
         {
-            if (result == null || !result.Changed ||
-                !result.RequiresEdgeRestart)
+            string message = result.Version > 0 && result.SiteCount > 0
+                ? "已发布列表 v" + result.Version + "。"
+                : result.Message ?? "已更新本地策略。";
+            if (result.RequiresEdgeRestart)
             {
-                return;
-            }
-            if (Process.GetProcessesByName("msedge").Length == 0)
-            {
-                SetResult(_resultLabel.Text + " 下次打开 Edge 后生效。", true);
-                return;
-            }
-
-            DialogResult restart = MessageBox.Show(
-                "操作已经完成。\r\n\r\n" +
-                "要让更改生效，必须重启 Edge。" +
-                "是否现在重启？\r\n\r\n" +
-                "已经打开的 IE 模式标签页不会原地切换回 Chromium。" +
-                "Edge 通常会恢复原有窗口和标签页，请先确认网页中的内容已经保存。",
-                "让更改生效",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Information,
-                MessageBoxDefaultButton.Button1);
-            if (restart == DialogResult.Yes)
-            {
-                EnvironmentStatus status = _service.GetEnvironmentStatus();
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = status.EdgePath,
-                    Arguments = "edge://restart",
-                    UseShellExecute = false
-                });
-                SetResult(
-                    "正在重新启动 Edge；重启后请用新标签页访问该网址。",
-                    true);
+                SetResult(message + " 等待 Edge 应用。", true);
+                OfferEdgeRestart(message);
             }
             else
             {
-                SetResult("操作完成；请稍后手动关闭并重新打开 Edge。", true);
+                SetResult(message, true);
+            }
+        }
+
+        private async void OfferEdgeRestart(string message)
+        {
+            if (_edgeRestartInProgress)
+            {
+                return;
+            }
+            try
+            {
+                if (!EdgeRestartService.IsRunning())
+                {
+                    return;
+                }
+
+                DialogResult restart = MessageBox.Show(
+                    this,
+                    "将关闭 Edge 的所有窗口后重新打开。请先保存网页内容。\r\n现在重启吗？",
+                    "重启 Edge",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information,
+                    MessageBoxDefaultButton.Button2);
+                if (restart != DialogResult.Yes)
+                {
+                    if (_service.Diagnostics != null)
+                    {
+                        _service.Diagnostics.Write("EdgeRestart", "Deferred", message);
+                    }
+                    SetResult(message + " 请重启 Edge。", true);
+                    return;
+                }
+
+                EnvironmentStatus status = _service.GetEnvironmentStatus();
+                _edgeRestartInProgress = true;
+                Enabled = false;
+                SetResult("正在关闭 Edge，请处理浏览器中的关闭提示。", true);
+                bool restarted = await EdgeRestartService.RestartAsync(status.EdgePath);
+                if (_service.Diagnostics != null)
+                {
+                    _service.Diagnostics.Write("EdgeRestart", restarted ? "Success" : "Incomplete", message);
+                }
+                if (IsDisposed)
+                {
+                    return;
+                }
+                SetResult(
+                    restarted
+                        ? message + " 已重启 Edge，等待应用。"
+                        : "Edge 尚未完全退出，请处理关闭提示或从系统托盘退出后重新打开。",
+                    restarted);
+            }
+            catch (Exception error)
+            {
+                _service.RecordError("EdgeRestart", error);
+                if (!IsDisposed)
+                {
+                    SetResult("重启 Edge 失败：" + error.Message, false);
+                }
+            }
+            finally
+            {
+                _edgeRestartInProgress = false;
+                if (!IsDisposed)
+                {
+                    Enabled = true;
+                }
             }
         }
 
@@ -592,12 +638,13 @@ namespace CompatBridge
             }
             catch (Exception error)
             {
+                _service.RecordError("MainWindow", error);
                 SetResult(error.Message, false);
                 if (showErrors)
                 {
                     MessageBox.Show(
                         error.Message,
-                        "CompatBridge 操作失败",
+                        "操作失败",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                 }

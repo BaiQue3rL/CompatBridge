@@ -18,13 +18,15 @@ namespace CompatBridge
         private readonly Label _summary;
         private readonly Button _previewButton;
         private readonly Button _applyButton;
+        private readonly CheckBox _followCurrentMode;
+        private readonly CheckBox _pathOnly;
         private List<PreviewItem> _preview = new List<PreviewItem>();
         private string _previewSource = string.Empty;
 
         public BulkAddForm(TransactionService service)
         {
             _service = service;
-            Text = "CompatBridge 批量添加";
+            Text = "批量添加";
             StartPosition = FormStartPosition.CenterParent;
             Size = new Size(900, 650);
             MinimumSize = new Size(720, 540);
@@ -41,23 +43,16 @@ namespace CompatBridge
             Panel inputPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 210,
+                Height = 183,
                 Padding = new Padding(20, 16, 20, 12),
                 BackColor = Color.FromArgb(250, 252, 255)
             };
             Label title = new Label
             {
                 AutoSize = true,
-                Text = "粘贴需要使用 IE 模式的网址",
+                Text = "网址（每行一个，可粘贴 Excel 单列）",
                 Font = new Font(Font, FontStyle.Bold),
                 Location = new Point(20, 16)
-            };
-            Label hint = new Label
-            {
-                AutoSize = true,
-                Text = "支持多行、从 Excel 复制一列，或导入 TXT/CSV 文件。",
-                ForeColor = Color.FromArgb(95, 95, 95),
-                Location = new Point(20, 43)
             };
             _input = new TextBox
             {
@@ -65,7 +60,7 @@ namespace CompatBridge
                 ScrollBars = ScrollBars.Vertical,
                 AcceptsReturn = true,
                 AcceptsTab = false,
-                Location = new Point(20, 70),
+                Location = new Point(20, 43),
                 Size = new Size(840, 82),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left |
                     AnchorStyles.Right
@@ -75,16 +70,37 @@ namespace CompatBridge
             Button importButton = CreateSecondaryButton(
                 "导入 TXT/CSV",
                 ImportFile);
-            importButton.Location = new Point(20, 164);
+            importButton.Location = new Point(20, 137);
             importButton.Size = new Size(120, 32);
             _previewButton = CreateSecondaryButton("预览", PreviewClicked);
-            _previewButton.Location = new Point(150, 164);
+            _previewButton.Location = new Point(150, 137);
             _previewButton.Size = new Size(88, 32);
+            _followCurrentMode = new CheckBox
+            {
+                AutoSize = true,
+                Text = "登录中转（跟随当前模式）",
+                Location = new Point(252, 145)
+            };
+            _followCurrentMode.CheckedChanged += InputChanged;
+            _pathOnly = new CheckBox
+            {
+                AutoSize = true,
+                Text = "仅匹配输入路径",
+                Location = new Point(470, 145)
+            };
+            _pathOnly.CheckedChanged += InputChanged;
             inputPanel.Controls.Add(title);
-            inputPanel.Controls.Add(hint);
             inputPanel.Controls.Add(_input);
             inputPanel.Controls.Add(importButton);
             inputPanel.Controls.Add(_previewButton);
+            inputPanel.Controls.Add(_followCurrentMode);
+            inputPanel.Controls.Add(_pathOnly);
+            inputPanel.Resize += delegate
+            {
+                _input.Width = Math.Max(
+                    180,
+                    inputPanel.ClientSize.Width - _input.Left - 20);
+            };
 
             _previewGrid = BuildPreviewGrid();
 
@@ -98,7 +114,7 @@ namespace CompatBridge
             _summary = new Label
             {
                 AutoSize = false,
-                Text = "请粘贴或导入网址。",
+                Text = string.Empty,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Location = new Point(20, 12),
                 Size = new Size(550, 38),
@@ -140,8 +156,6 @@ namespace CompatBridge
 
         public OperationResult AppliedResult { get; private set; }
 
-        public int AddedCount { get; private set; }
-
         private DataGridView BuildPreviewGrid()
         {
             DataGridView grid = new DataGridView
@@ -163,14 +177,14 @@ namespace CompatBridge
             grid.ColumnHeadersHeight = 36;
             grid.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = "原始输入",
+                HeaderText = "输入",
                 Name = "Raw",
                 FillWeight = 32,
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
             });
             grid.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = "规范化网址",
+                HeaderText = "匹配范围",
                 Name = "Url",
                 FillWeight = 32,
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
@@ -229,12 +243,12 @@ namespace CompatBridge
             {
                 _preview.Clear();
                 _previewGrid.Rows.Clear();
-                _summary.Text = "请粘贴或导入网址。";
+                _summary.Text = string.Empty;
                 _summary.ForeColor = Color.FromArgb(70, 70, 70);
             }
             else
             {
-                _summary.Text = "内容已更改，点击“预览”查看分类；也可直接添加有效网址。";
+                _summary.Text = "待预览。";
                 _summary.ForeColor = Color.FromArgb(70, 70, 70);
             }
         }
@@ -259,7 +273,7 @@ namespace CompatBridge
                     if (entries.Count == 0)
                     {
                         MessageBox.Show(
-                            "文件中没有找到可预览的网址。",
+                            "文件中没有网址。",
                             "导入网址",
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Information);
@@ -277,6 +291,7 @@ namespace CompatBridge
                 }
                 catch (Exception error)
                 {
+                    _service.RecordError("ImportSites", error);
                     MessageBox.Show(
                         error.Message,
                         "导入失败",
@@ -299,7 +314,7 @@ namespace CompatBridge
                 _preview.Clear();
                 _previewGrid.Rows.Clear();
                 _applyButton.Enabled = false;
-                _summary.Text = "请先粘贴或导入网址。";
+                _summary.Text = "请粘贴或导入网址。";
                 _summary.ForeColor = _danger;
                 return;
             }
@@ -307,7 +322,9 @@ namespace CompatBridge
             _preview = _service.PreviewAdd(
                 new[] { source },
                 "Default",
-                false);
+                !_followCurrentMode.Checked,
+                _followCurrentMode.Checked,
+                !_pathOnly.Checked);
             _previewSource = source;
             PopulatePreview();
         }
@@ -388,7 +405,7 @@ namespace CompatBridge
                 if (ready.Length == 0)
                 {
                     MessageBox.Show(
-                        "没有可添加的新网址。请根据预览结果修改输入。",
+                        "没有可添加的网址，请检查预览结果。",
                         "批量添加",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
@@ -398,8 +415,9 @@ namespace CompatBridge
                 AppliedResult = _service.AddSites(
                     ready,
                     "Default",
-                    false);
-                AddedCount = ready.Length;
+                    !_followCurrentMode.Checked,
+                    _followCurrentMode.Checked,
+                    !_pathOnly.Checked);
                 DialogResult = DialogResult.OK;
                 Close();
             });
@@ -415,9 +433,10 @@ namespace CompatBridge
             }
             catch (Exception error)
             {
+                _service.RecordError("BulkAdd", error);
                 MessageBox.Show(
                     error.Message,
-                    "CompatBridge 操作失败",
+                    "操作失败",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
